@@ -1,0 +1,39 @@
+# Go
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+vendor/
+go.work.sum
+
+# Node
+node_modules/
+web/dist/
+.pnpm-store/
+
+# 本地配置与密钥
+*.env
+.env.*
+!.env.example
+*.pem
+*.key
+config.local.yaml
+
+# 运行产物
+/artifacts/
+/logs/
+/tmp/
+*.apk
+*.ipa
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
