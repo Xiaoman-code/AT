@@ -29,7 +29,7 @@
 
 ## 技术栈
 
-Go（Gin + GORM）· PostgreSQL · Redis · MinIO · Vue3 · adb + atx-agent
+Python（FastAPI + SQLAlchemy）· PostgreSQL · Redis · MinIO · Vue3 · uiautomator2 + adb
 
 ## 状态
 
