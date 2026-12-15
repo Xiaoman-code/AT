@@ -1,0 +1,9 @@
+name: 应用启动冒烟
+description: 只验证能拉起应用并截图，用于部署后验证平台链路
+app:
+  package: com.demo.app
+  install: false
+tags: [smoke, P0]
+steps:
+  - launch: true
+  - screenshot: 启动页

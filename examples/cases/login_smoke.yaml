@@ -1,0 +1,25 @@
+name: 登录主流程
+description: 手机号验证码登录冒烟
+app:
+  package: com.demo.app
+  install: false
+  clearData: false
+vars:
+  phone: "13800000000"
+tags: [smoke, P0]
+timeout: 120000
+device:
+  labels:
+    os: ">=12"
+steps:
+  - launch: true
+  - tap: {text: "登录"}
+  - wait: {text: "请输入手机号", timeout: 8000}
+  - input: {text: "请输入手机号", value: "${phone}"}
+  - tap: {id: "btn_login"}
+  - assert: {text: "首页", timeout: 10000}
+  - screenshot: 首页
+hooks:
+  onFail:
+    - screenshot: fail
+    - logcat: 200

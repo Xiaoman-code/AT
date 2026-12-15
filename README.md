@@ -17,6 +17,26 @@
 | 文档 | 说明 |
 |---|---|
 | [设计文档](docs/specs/2026-12-15-app-test-platform-design.md) | 架构、DeviceProvider/Driver 接口、YAML DSL、设备状态机、数据模型、里程碑 |
+| [M0 实现计划](docs/M0-plan.md) | 已完成项、与设计的差异、验收命令、M1 待办 |
+
+## 快速开始
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev]"
+
+# 单测（不需要真机）
+.venv\Scripts\python -m pytest -q
+
+# 启动控制面（接口文档见 http://127.0.0.1:8000/docs）
+.venv\Scripts\python -m at.server
+
+# 启动 Agent：--dry-run 用 FakeDriver 执行，不接真机
+.venv\Scripts\python -m at.agent --server http://127.0.0.1:8000 --serial fake-1 --dry-run
+
+# 接真机
+.venv\Scripts\python -m at.agent --server http://127.0.0.1:8000 --serial <adb-serial>
+```
 
 ## 里程碑
 
@@ -33,4 +53,4 @@ Python（FastAPI + SQLAlchemy）· PostgreSQL · Redis · MinIO · Vue3 · uiaut
 
 ## 状态
 
-设计阶段。下一步：M0 实现计划。
+M0 骨架已完成，20 条单测全绿；真机驱动 `U2Driver` 待设备接入验证。下一步：M1 调度与持久化。

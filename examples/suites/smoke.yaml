@@ -1,0 +1,7 @@
+name: smoke
+parallelism: 1
+device:
+  labels:
+    os: ">=12"
+cases:
+  - ../cases/login_smoke.yaml
