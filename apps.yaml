@@ -12,6 +12,11 @@ apps:
     # apk: build/demo.apk
     version: "0.0.1"
 
+  # 真机验证用：星聚云（荣耀 KOZ-AL00 / Android 10）
+  xingjuyun:
+    package: com.liguan.xingjuyun
+    version: "真机已安装"
+
   # 换成你们真实的应用时，加一条即可：
   # your_app:
   #   package: com.yourcompany.yourapp

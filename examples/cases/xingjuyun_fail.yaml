@@ -1,0 +1,11 @@
+name: 故意失败-验证取证
+description: 断言一个不存在的元素，验证真机失败时能否拿到截图/控件树/logcat
+app:
+  name: xingjuyun
+  install: false
+tags: [diagnostic]
+timeout: 60000
+steps:
+  - launch: true
+  - wait: {text: "设备", timeout: 20000}
+  - assert: {text: "这个元素一定不存在-AT-PROBE", timeout: 3000}

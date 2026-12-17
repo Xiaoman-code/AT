@@ -9,8 +9,12 @@
 
 from __future__ import annotations
 
+import json
 import multiprocessing as mp
+import shutil
+import tempfile
 import traceback
+from pathlib import Path
 from typing import Any, Protocol
 
 from .case import load_apps, load_case
@@ -26,7 +30,11 @@ def build_driver(kind: str, options: dict[str, Any]) -> Driver:
     if kind == "fake":
         from .drivers.fake import FakeDriver
 
-        return FakeDriver(elements=set(options.get("elements") or []))
+        size = int(options.get("screenshot_bytes") or 0)
+        shot = b"\x00" * size if size else b"fake-png"
+        return FakeDriver(
+            elements=set(options.get("elements") or []), screenshot_bytes=shot
+        )
     if kind == "u2":
         from .drivers.u2 import U2Driver
 
@@ -57,16 +65,22 @@ def _fail(case_name: str, message: str) -> list[dict[str, Any]]:
     ]
 
 
-def _child_entry(payload: dict[str, Any], queue: Any) -> None:  # pragma: no cover - 子进程内
+def _child_entry(payload: dict[str, Any], out_path: str) -> None:  # pragma: no cover - 子进程内
+    """子进程入口：结果写文件，不走 Queue。
+
+    用 Queue 传大结果会死锁：子进程 put 时管道写满会阻塞，
+    而父进程正 join 等子进程退出，双方互等。真机截图 base64 轻松超过管道缓冲。
+    """
     try:
-        queue.put(execute_payload(payload))
+        result = execute_payload(payload)
     except Exception as exc:  # noqa: BLE001
-        queue.put(
-            _fail(
-                str(payload.get("name", "")),
-                f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=3)}",
-            )
+        result = _fail(
+            str(payload.get("name", "")),
+            f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=3)}",
         )
+    Path(out_path).write_text(
+        json.dumps(result, ensure_ascii=False), encoding="utf-8"
+    )
 
 
 class InlineRunner:
@@ -83,20 +97,26 @@ class ProcessRunner:
         self._ctx = mp.get_context(context)
 
     def run(self, payload: dict[str, Any], timeout: float | None = None) -> list[dict[str, Any]]:
-        queue = self._ctx.Queue()
-        proc = self._ctx.Process(target=_child_entry, args=(payload, queue), daemon=True)
-        proc.start()
-        proc.join(timeout)
-
-        if proc.is_alive():
-            proc.terminate()
-            proc.join(5)
-            return _fail(str(payload.get("name", "")), f"子进程超时（>{timeout}s）")
-
+        workdir = Path(tempfile.mkdtemp(prefix="at-run-"))
+        out_path = workdir / "result.json"
+        proc = self._ctx.Process(
+            target=_child_entry, args=(payload, str(out_path)), daemon=True
+        )
         try:
-            return queue.get(timeout=5)
-        except Exception:  # noqa: BLE001 - 队列为空说明子进程异常退出
+            proc.start()
+            proc.join(timeout)
+
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(5)
+                return _fail(str(payload.get("name", "")), f"子进程超时（>{timeout}s）")
+
+            if out_path.exists():
+                return json.loads(out_path.read_text(encoding="utf-8"))
+
             return _fail(
                 str(payload.get("name", "")),
                 f"子进程异常退出 code={proc.exitcode}",
             )
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)

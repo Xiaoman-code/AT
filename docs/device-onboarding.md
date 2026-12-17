@@ -101,11 +101,25 @@ curl.exe http://127.0.0.1:8000/api/tasks/<task_id>/results
 |---|---|---|
 | `adb devices` 显示 `unauthorized` | 没点手机上的授权弹窗 | 拔插重连，点「允许」，或 `adb kill-server` 后重试 |
 | `adb devices` 空列表 | 数据线只能充电 / 驱动缺失 | 换数据线；小米要装 MIUI 驱动 |
-| `uiautomator2 连接失败` | 首次部署 atx-agent 被拦截 | 打开「USB 安装」权限，重跑预检 |
-| 用例找不到元素 | 屏幕熄灭 / 应用未启动 | `adb shell input keyevent 224` 点亮屏幕 |
+| `uiautomator2 连接失败` / `server quit unexpectly` | u2.apk 自动安装被厂商拦截 | 手动装：`adb install -r .venv\Lib\site-packages\uiautomator2\assets\u2.apk` |
+| 用例找不到元素 | 屏幕熄灭 / 应用未启动 / 文本不对 | `adb shell input keyevent 224` 点亮；`dump_hierarchy` 看真实文本 |
 | 安装 APK 失败 | 未授权 USB 安装 | 开发者选项里打开「USB 安装」 |
 | 设备频繁掉线 | USB 供电不足 | 用带独立供电的 Hub，不要用无源分线器 |
 | Agent 报 502 | 服务未就绪 | Agent 已内置注册重试；仍失败则确认服务已启动 |
+| 任务一直 `RUNNING` 不结束 | 旧版本结果回传死锁（已修复） | 拉最新代码；确认 `runner.py` 用文件回传结果 |
+
+## 8. 真机验证记录
+
+**2026-12-17 · HONOR KOZ-AL00 / Android 10 (SDK 29) / arm64 / 720x1600**
+
+| 验证项 | 结果 |
+|---|---|
+| adb 连接与授权 | ✅ |
+| `device_check.py` 全绿 | ✅（需先手动装 u2.apk） |
+| 启动应用 + 等待元素 + 截图 | ✅ `xingjuyun_launch.yaml` 4.2s，4 步全 PASS |
+| 失败取证 | ✅ `xingjuyun_fail.yaml` 8.7s，CASE_FAIL，截图/hierarchy/logcat 齐全 |
+| 任务结束归还设备 | ✅ 设备回到 IDLE |
+| 已知问题 | 首次 `uiautomator2` 自动安装 u2.apk 静默失败，需手动安装 |
 
 ## 8. 真机验证清单
 

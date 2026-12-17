@@ -39,3 +39,14 @@ def test_process_runner_reports_failure_for_bad_case_path() -> None:
     results = ProcessRunner().run(payload, timeout=120)
     assert results[0]["status"] == "FAIL"
     assert results[0]["fail_type"] == "ENV_FAIL"
+
+
+def test_process_runner_survives_large_artifacts() -> None:
+    """回归：结果用 Queue 传递时，超过管道缓冲会死锁（真机截图必然超）。"""
+    payload = _payload()
+    payload["driver_options"]["screenshot_bytes"] = 200_000
+
+    results = ProcessRunner().run(payload, timeout=120)
+
+    assert results[0]["status"] == "PASS", results[0].get("error")
+    assert len(results[0]["artifacts"]["screenshot:启动页"]) > 200_000

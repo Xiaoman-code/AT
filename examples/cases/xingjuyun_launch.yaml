@@ -1,0 +1,16 @@
+name: 星聚云设备页冒烟
+description: 真机链路验证：启动应用，等待设备页底部 tab 出现，并校验回放入口
+app:
+  name: xingjuyun
+  install: false
+tags: [smoke, real-device]
+timeout: 90000
+steps:
+  - launch: true
+  - wait: {text: "设备", timeout: 20000}
+  - assert: {text: "回放", timeout: 5000}
+  - screenshot: 设备页
+hooks:
+  onFail:
+    - screenshot: fail
+    - logcat: 200
