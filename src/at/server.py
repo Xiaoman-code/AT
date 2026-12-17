@@ -85,10 +85,10 @@ def create_app(
         return {"renewed": repository.renew(req.task_id, lease_ttl)}
 
     @app.get("/agent/tasks/poll", response_model=None)
-    def poll(host_id: str) -> Any:
+    def poll(host_id: str, device_id: str | None = None) -> Any:
         repository.reclaim_expired()
         repository.mark_stale_hosts(host_timeout)
-        task = repository.claim(host_id, lease_ttl)
+        task = repository.claim(host_id, lease_ttl, device_id=device_id)
         if task is None:
             return Response(status_code=204)
         return task

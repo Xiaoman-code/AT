@@ -199,19 +199,26 @@ class Repository:
     # 调度与租约
     # ------------------------------------------------------------------
     def claim(
-        self, host_id: str, ttl: float, now: float | None = None
+        self,
+        host_id: str,
+        ttl: float,
+        device_id: str | None = None,
+        now: float | None = None,
     ) -> dict[str, Any] | None:
-        """为一台空闲设备领取优先级最高的可匹配任务。"""
+        """领取优先级最高的可匹配任务。
+
+        ``device_id`` 为空时从该 Host 的空闲设备里挑一台（兼容单 worker 模式）；
+        指定时只给这台设备分配，供每设备一个 worker 的并行模式使用。
+        """
         now = now or time.time()
         with self._lock, self._session() as session:
-            idle = list(
-                session.scalars(
-                    select(Device).where(
-                        Device.host_id == host_id,
-                        Device.state == DeviceState.IDLE.value,
-                    )
-                )
+            query = select(Device).where(
+                Device.host_id == host_id,
+                Device.state == DeviceState.IDLE.value,
             )
+            if device_id:
+                query = query.where(Device.id == device_id)
+            idle = list(session.scalars(query))
             if not idle:
                 return None
             pending = list(
@@ -266,6 +273,9 @@ class Repository:
             task = session.get(Task, task_id)
             if task is None:
                 raise KeyError(task_id)
+            if task.status != RUNNING:
+                # 幂等：重复上报（超时重发、网络重试）不再写第二条结果
+                return task_dict(task)
 
             attempt = task.attempts
             for payload in results:

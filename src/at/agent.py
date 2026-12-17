@@ -2,9 +2,8 @@
 
 职责：注册、心跳、领任务、续租、执行、上报。采用 pull 模式，机房在 NAT 后也能部署。
 
-M1 变化：
-- 执行放在独立子进程（``ProcessRunner``），单设备卡死不会拖垮 Agent
-- 执行期间后台线程按 ``renew_interval`` 续租，长用例不会被误回收
+M1.5 起改为「每设备一个 worker」：同一 Host 上的 N 台设备可以真正并行，
+而不是一个循环串行地一台一台跑。
 """
 
 from __future__ import annotations
@@ -28,6 +27,7 @@ class AgentConfig:
     host_id: str
     heartbeat_interval: float = 10.0
     renew_interval: float = 20.0
+    poll_interval: float = 2.0
     poll_timeout: float = 30.0
     task_timeout: float = 1800.0
     token: str | None = None
@@ -91,36 +91,51 @@ class Agent:
             base_url=config.server_url,
             timeout=max(config.poll_timeout + 10.0, 30.0),
         )
-        self._last_heartbeat = 0.0
+        self._busy: dict[str, bool] = {device.id: False for device in self.devices}
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
 
     # ------------------------------------------------------------------
     # 与 Server 通信
     # ------------------------------------------------------------------
-    def register(self) -> dict[str, Any]:
+    def register(self, retries: int = 5, delay: float = 1.0) -> dict[str, Any]:
+        """注册。对启动瞬间的瞬时错误（服务未就绪、网关 502）做重试。"""
         payload = {
             "host_id": self.config.host_id,
             "devices": [d.to_dict() for d in self.devices],
             "token": self.config.token,
         }
-        resp = self.client.post("/agent/register", json=payload)
-        resp.raise_for_status()
-        return resp.json()
+        last_error: Exception | None = None
+        for attempt in range(max(1, retries)):
+            try:
+                resp = self.client.post("/agent/register", json=payload)
+                resp.raise_for_status()
+                return resp.json()
+            except Exception as exc:  # noqa: BLE001 - 注册失败要能自愈
+                last_error = exc
+                if attempt + 1 < retries:
+                    time.sleep(delay)
+        raise RuntimeError(f"注册失败（已重试 {retries} 次）") from last_error
 
     def heartbeat(self) -> None:
         payload = {
             "host_id": self.config.host_id,
             "devices": [
-                {"id": d.id, "serial": d.serial, "state": d.state.value}
-                for d in self.devices
+                {
+                    "id": device.id,
+                    "serial": device.serial,
+                    "state": self._device_state(device),
+                }
+                for device in self.devices
             ],
         }
         self.client.post("/agent/heartbeat", json=payload).raise_for_status()
-        self._last_heartbeat = time.monotonic()
 
-    def poll(self) -> dict[str, Any] | None:
-        resp = self.client.get(
-            "/agent/tasks/poll", params={"host_id": self.config.host_id}
-        )
+    def poll(self, device_id: str | None = None) -> dict[str, Any] | None:
+        params: dict[str, Any] = {"host_id": self.config.host_id}
+        if device_id:
+            params["device_id"] = device_id
+        resp = self.client.get("/agent/tasks/poll", params=params)
         if resp.status_code in (204, 404):
             return None
         resp.raise_for_status()
@@ -151,13 +166,16 @@ class Agent:
             "driver_options": {**self.driver_options, "serial": task.get("serial") or ""},
         }
 
-    def run_once(self) -> bool:
-        """领一次任务并执行，没有任务返回 False。"""
-        task = self.poll()
+    def run_once(self, device: DeviceInfo | None = None) -> bool:
+        """领一次任务并执行。传 device 时只领分给这台设备的任务。"""
+        task = self.poll(device.id if device else None)
         if task is None:
             return False
 
         task_id = str(task["id"])
+        busy_key = str(task.get("device_id") or (device.id if device else ""))
+        self._busy[busy_key] = True
+
         keeper = _LeaseKeeper(lambda: self.renew(task_id), self.config.renew_interval).start()
         try:
             results = self.runner.run(
@@ -167,17 +185,61 @@ class Agent:
             results = _env_failure(task, f"{type(exc).__name__}: {exc}")
         finally:
             keeper.stop()
+            self._busy[busy_key] = False
 
         self.report(task_id, results)
         return True
 
-    def run_forever(self) -> None:  # pragma: no cover - 常驻循环
+    def run_once_all(self) -> int:
+        """每台设备各领一次任务，串行执行一遍。返回实际执行的任务数。"""
+        return sum(1 for device in self.devices if self.run_once(device))
+
+    # ------------------------------------------------------------------
+    # 并行 worker
+    # ------------------------------------------------------------------
+    def _device_state(self, device: DeviceInfo) -> str:
+        return (DeviceState.BUSY if self._busy.get(device.id) else DeviceState.IDLE).value
+
+    def _worker(self, device: DeviceInfo) -> None:
+        while not self._stop.is_set():
+            try:
+                worked = self.run_once(device)
+            except Exception:  # noqa: BLE001 - 单设备异常不能拖垮整个 Agent
+                worked = False
+                self._stop.wait(min(1.0, self.config.poll_interval))
+            if not worked and not self._stop.is_set():
+                self._stop.wait(self.config.poll_interval)
+
+    def start(self) -> None:
+        """注册并给每台设备起一个 worker 线程。"""
         self.register()
-        while True:
-            if time.monotonic() - self._last_heartbeat >= self.config.heartbeat_interval:
-                self.heartbeat()
-            if not self.run_once():
-                time.sleep(1.0)
+        for device in self.devices:
+            thread = threading.Thread(
+                target=self._worker,
+                args=(device,),
+                name=f"worker-{device.serial or device.id}",
+                daemon=True,
+            )
+            thread.start()
+            self._threads.append(thread)
+
+    def stop(self) -> None:
+        self._stop.set()
+        for thread in self._threads:
+            thread.join(timeout=2.0)
+        self._threads.clear()
+
+    def run_forever(self) -> None:  # pragma: no cover - 常驻循环
+        self.start()
+        try:
+            self.heartbeat()
+            while not self._stop.wait(self.config.heartbeat_interval):
+                try:
+                    self.heartbeat()
+                except Exception:  # noqa: BLE001 - 心跳失败下一轮再试
+                    continue
+        finally:
+            self.stop()
 
 
 # ----------------------------------------------------------------------
@@ -191,9 +253,10 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI 入口
     parser.add_argument("--dry-run", action="store_true", help="用 FakeDriver 执行，不连真机")
     parser.add_argument("--fake-element", action="append", default=[], help="dry-run 时的已知元素")
     parser.add_argument("--inline", action="store_true", help="同进程执行，便于调试")
-    parser.add_argument("--once", action="store_true", help="只跑一轮，便于调试")
+    parser.add_argument("--once", action="store_true", help="每台设备各跑一轮，便于调试")
     parser.add_argument("--heartbeat", type=float, default=10.0)
     parser.add_argument("--renew-interval", type=float, default=20.0)
+    parser.add_argument("--poll-interval", type=float, default=2.0)
     args = parser.parse_args(argv)
 
     devices = [
@@ -214,20 +277,20 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI 入口
             host_id=args.host_id,
             heartbeat_interval=args.heartbeat,
             renew_interval=args.renew_interval,
+            poll_interval=args.poll_interval,
         ),
         devices=devices,
         runner=runner,
         driver_kind="fake" if args.dry_run else "u2",
         driver_options={"elements": list(args.fake_element)},
     )
-    agent.register()
+
     if args.once:
-        agent.run_once()
+        agent.register()
+        agent.run_once_all()
         return 0
-    while True:
-        agent.heartbeat()
-        if not agent.run_once():
-            time.sleep(1.0)
+
+    agent.run_forever()
     return 0
 
 

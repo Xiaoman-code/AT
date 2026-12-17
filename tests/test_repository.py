@@ -130,3 +130,89 @@ def test_unknown_task_complete_raises() -> None:
     except KeyError:
         return
     raise AssertionError("应当抛 KeyError")
+
+
+def test_claim_targets_requested_device() -> None:
+    repo = _ready(serial="A")
+    repo.upsert_devices("h1", [{"serial": "B"}])
+    repo.enqueue("t", ["a"], now=1.0)
+
+    claimed = repo.claim("h1", ttl=60, device_id="h1:B", now=2.0)
+    assert claimed is not None
+    assert claimed["device_id"] == "h1:B"
+
+
+def test_requested_device_busy_returns_none() -> None:
+    repo = _ready()
+    repo.enqueue("t1", ["a"], now=1.0)
+    repo.enqueue("t2", ["b"], now=2.0)
+
+    assert repo.claim("h1", ttl=60, device_id="h1:A", now=3.0) is not None
+    assert repo.claim("h1", ttl=60, device_id="h1:A", now=4.0) is None
+
+
+def test_concurrent_claim_same_device_only_once() -> None:
+    """多个 worker 同时抢同一台设备，只能有一个成功。"""
+    import threading
+
+    repo = _ready()
+    repo.enqueue("t1", ["a"], now=1.0)
+    repo.enqueue("t2", ["b"], now=2.0)
+
+    results: list[dict | None] = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(
+                repo.claim("h1", ttl=60, device_id="h1:A", now=3.0)
+            )
+        )
+        for _ in range(5)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    claimed = [r for r in results if r is not None]
+    assert len(claimed) == 1
+
+
+def test_concurrent_claim_on_two_devices_runs_in_parallel() -> None:
+    import threading
+
+    repo = _ready(serial="A")
+    repo.upsert_devices("h1", [{"serial": "B"}])
+    repo.enqueue("t1", ["a"], now=1.0)
+    repo.enqueue("t2", ["b"], now=2.0)
+
+    results: list[dict | None] = []
+    targets = ["h1:A", "h1:B"]
+    threads = [
+        threading.Thread(
+            target=lambda target=target: results.append(
+                repo.claim("h1", ttl=60, device_id=target, now=3.0)
+            )
+        )
+        for target in targets
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    claimed = [r for r in results if r is not None]
+    assert len(claimed) == 2
+    assert {c["device_id"] for c in claimed} == {"h1:A", "h1:B"}
+
+
+def test_duplicate_report_is_ignored() -> None:
+    """同一任务重复上报（超时重发）不应写第二条结果。"""
+    repo = _ready()
+    task = repo.enqueue("t", ["a"], now=1.0)
+    repo.claim("h1", ttl=60, now=2.0)
+
+    repo.complete(task["id"], [{"case_name": "a", "status": "PASS"}], now=3.0)
+    repo.complete(task["id"], [{"case_name": "a", "status": "PASS"}], now=4.0)
+
+    assert len(repo.get_results(task["id"])) == 1
+    assert repo.list_devices()[0]["state"] == "IDLE"

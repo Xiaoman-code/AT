@@ -137,3 +137,29 @@ def test_result_for_unknown_task_returns_404(client: TestClient) -> None:
 def test_create_task_requires_case_paths(client: TestClient) -> None:
     resp = client.post("/api/tasks", json={"name": "x", "case_paths": []})
     assert resp.status_code == 400
+
+
+def test_poll_with_device_id_only_assigns_that_device(client: TestClient) -> None:
+    client.post(
+        "/agent/register",
+        json={"host_id": "h1", "devices": [{"serial": "A"}, {"serial": "B"}]},
+    )
+    task = client.post("/api/tasks", json={"name": "t", "case_paths": ["a"]}).json()
+
+    polled = client.get(
+        "/agent/tasks/poll", params={"host_id": "h1", "device_id": "h1:B"}
+    ).json()
+    assert polled["id"] == task["id"]
+    assert polled["device_id"] == "h1:B"
+
+
+def test_duplicate_report_keeps_single_result(client: TestClient) -> None:
+    _register(client)
+    task = client.post("/api/tasks", json={"name": "t", "case_paths": ["a"]}).json()
+    client.get("/agent/tasks/poll", params={"host_id": "h1"})
+
+    payload = {"results": [{"case_name": "a", "status": "PASS"}]}
+    client.post(f"/agent/tasks/{task['id']}/result", json=payload)
+    client.post(f"/agent/tasks/{task['id']}/result", json=payload)
+
+    assert len(client.get(f"/api/tasks/{task['id']}/results").json()) == 1
