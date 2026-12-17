@@ -16,6 +16,7 @@
 
 | 文档 | 说明 |
 |---|---|
+| [分层架构](docs/layered-architecture.md) | 六层模型、依赖规则、运行时穿透、扩展点、M2 演进 |
 | [用例 YAML 规范](docs/case-yaml-spec.md) | 字段、动作、定位符、变量、钩子的权威定义 |
 | [架构说明书](docs/architecture.md) | M0 / M1 架构、时序、并发模型、数据模型、已知限制 |
 | [真机接入指南](docs/device-onboarding.md) | 从插上手机到跑通第一条用例，含预检与排错 |
