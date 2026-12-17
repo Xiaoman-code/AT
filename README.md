@@ -16,6 +16,7 @@
 
 | 文档 | 说明 |
 |---|---|
+| [用例 YAML 规范](docs/case-yaml-spec.md) | 字段、动作、定位符、变量、钩子的权威定义 |
 | [架构说明书](docs/architecture.md) | M0 / M1 架构、时序、并发模型、数据模型、已知限制 |
 | [真机接入指南](docs/device-onboarding.md) | 从插上手机到跑通第一条用例，含预检与排错 |
 | [设计文档](docs/specs/2026-12-15-app-test-platform-design.md) | 架构、DeviceProvider/Driver 接口、YAML DSL、设备状态机、数据模型、里程碑 |

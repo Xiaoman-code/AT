@@ -214,6 +214,8 @@ class Driver(Protocol):
 
 ## 6. YAML 用例 DSL
 
+> 实现以 `docs/case-yaml-spec.md` 为准。本章是设计初稿，部分能力（`image` 定位、`toast` 断言、`onStart`/`onFinish` 钩子、suite 调度）尚未实现，差异见该文件第 12 节。
+
 ### 6.1 结构
 
 ```yaml
