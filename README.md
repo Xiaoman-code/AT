@@ -28,6 +28,9 @@
 python -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
 
+# 配置被测应用：编辑 apps.yaml，把 demo 的 package 换成你的应用
+# 用例里写 app: {name: 应用名} 即可引用
+
 # 单测（不需要真机）
 .venv\Scripts\python -m pytest -q
 

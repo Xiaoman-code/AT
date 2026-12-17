@@ -6,7 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from at.case import Step, load_case, load_suite, locator_from, render
+from at.case import (
+    AppEntry,
+    Step,
+    load_apps,
+    load_case,
+    load_suite,
+    locator_from,
+    render,
+)
 from at.types import CaseError
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
@@ -74,3 +82,48 @@ def test_load_suite() -> None:
     assert suite.parallelism == 1
     assert len(suite.cases) == 1
     assert suite.cases[0].name == "login_smoke.yaml"
+
+
+# ---------------------------------------------------------------------------
+# 应用注册表
+# ---------------------------------------------------------------------------
+APPS = {"demo": AppEntry(package="com.demo.app", apk="build/demo.apk")}
+
+
+def test_app_name_resolved_from_registry() -> None:
+    case = load_case(EXAMPLES / "cases" / "login_smoke.yaml", apps=APPS)
+    assert case.spec.app.name == "demo"
+    assert case.spec.app.package == "com.demo.app"
+    assert case.spec.app.apk == "build/demo.apk"
+
+
+def test_unknown_app_name_raises() -> None:
+    with pytest.raises(CaseError, match="未在 apps.yaml 注册"):
+        load_case(EXAMPLES / "cases" / "login_smoke.yaml", apps={})
+
+
+def test_explicit_package_overrides_registry(tmp_path: Path) -> None:
+    case_file = tmp_path / "c.yaml"
+    case_file.write_text(
+        "name: t\napp:\n  name: demo\n  package: com.override.app\nsteps:\n  - launch: true\n",
+        encoding="utf-8",
+    )
+    case = load_case(case_file, apps=APPS)
+    assert case.spec.app.package == "com.override.app"
+
+
+def test_case_without_app_raises(tmp_path: Path) -> None:
+    case_file = tmp_path / "c.yaml"
+    case_file.write_text("name: t\napp: {}\nsteps:\n  - launch: true\n", encoding="utf-8")
+    with pytest.raises(CaseError, match="未指定 app.package 或 app.name"):
+        load_case(case_file, apps=APPS)
+
+
+def test_load_apps_from_file(tmp_path: Path) -> None:
+    apps_file = tmp_path / "apps.yaml"
+    apps_file.write_text(
+        "apps:\n  foo:\n    package: com.foo\n    version: '1.2.3'\n", encoding="utf-8"
+    )
+    apps = load_apps(apps_file)
+    assert apps["foo"].package == "com.foo"
+    assert apps["foo"].version == "1.2.3"

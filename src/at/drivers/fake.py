@@ -38,9 +38,11 @@ class FakeDriver:
         self.calls.append(tuple(parts))
 
     # -- 生命周期 -------------------------------------------------------
-    def install(self, apk_path: str, clear_data: bool = False) -> None:
-        self._log("install", apk_path, str(clear_data))
+    def install(self, apk_path: str, package: str = "", clear_data: bool = False) -> None:
+        self._log("install", apk_path, package, str(clear_data))
         self.installed.append(apk_path)
+        if clear_data:
+            self._log("clear_data", package)
 
     def launch(self, package: str) -> None:
         self._log("launch", package)

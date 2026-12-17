@@ -84,6 +84,21 @@ Agent 主线程 ── 心跳 <- 10s
 - **重复上报**：`complete()` 只在任务处于 `RUNNING` 时落库，超时重发不会再写第二条结果。
 - **注册重试**：Agent 启动时若服务未就绪（实测遇到过 502），注册最多重试 5 次。
 
+### 应用配置
+
+平台本身不存应用，用例需要指明测哪个 App。为此引入 `apps.yaml` 注册表：
+
+```yaml
+apps:
+  your_app:
+    package: com.yourcompany.yourapp
+    apk: build/yourapp-release.apk   # 需要平台装包时才用
+```
+
+用例写 `app: {name: your_app}`，包名只在一处维护；仍支持直接写 `app.package` 覆盖注册表。加载顺序：显式字段 > 注册表 > 报错。
+
+配套修复：`install: true` + `clearData: true` 之前只打日志不清数据，现在会真正执行 `adb shell pm clear <package>`。
+
 ## 验收命令
 
 ```powershell

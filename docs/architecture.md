@@ -309,6 +309,7 @@ RUNNING ──无预算──▶ FAILED
 | `AT_DB_URL` | `sqlite:///at.db` | 换 PostgreSQL：`postgresql+psycopg://…` |
 | `AT_LEASE_TTL` | `90` | 租约时长（秒） |
 | `AT_HOST_TIMEOUT` | `120` | 主机心跳超时（秒） |
+| `AT_APPS_FILE` | `apps.yaml` | 被测应用注册表路径 |
 
 ```powershell
 $env:PYTHONPATH='src'

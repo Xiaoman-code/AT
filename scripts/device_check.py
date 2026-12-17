@@ -47,6 +47,7 @@ def list_devices(adb: str) -> list[tuple[str, str]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AT 真机接入预检")
     parser.add_argument("--serial", help="设备序列号；不传则用第一台在线设备")
+    parser.add_argument("--package", help="可选：检查该包名是否已安装在设备上")
     args = parser.parse_args(argv)
 
     failures = 0
@@ -123,6 +124,17 @@ def main(argv: list[str] | None = None) -> int:
             _warn("屏幕处于熄灭状态", "用例可能点不到元素，建议 adb shell input keyevent 224 点亮")
     except Exception:  # noqa: BLE001
         pass
+
+    # 7. 被测应用是否已安装
+    if args.package:
+        installed = _run(
+            [adb, "-s", serial, "shell", "pm", "list", "packages", args.package]
+        ).stdout
+        if args.package in installed:
+            _ok("应用已安装", args.package)
+        else:
+            _fail("应用未安装", f"{args.package}：先 adb install，或用例里设 install: true")
+            failures += 1
 
     print("\n" + "=" * 48)
     if failures:

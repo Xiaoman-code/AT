@@ -60,13 +60,14 @@ class U2Driver:
     # ------------------------------------------------------------------
     # 生命周期
     # ------------------------------------------------------------------
-    def install(self, apk_path: str, clear_data: bool = False) -> None:
+    def install(self, apk_path: str, package: str = "", clear_data: bool = False) -> None:
         if not Path(apk_path).exists():
             raise EnvFail(f"apk 不存在: {apk_path}")
         self._adb("install", "-r", str(apk_path), timeout=300.0)
         if clear_data:
-            # TODO(M1): 从 APK 解析 package 后执行 pm clear；当前需要用例显式提供包名
-            self._log("install.clear_data 待 M1 实现")
+            if not package:
+                raise EnvFail("clearData 需要 app.package，无法确定要清理哪个应用")
+            self._adb("shell", "pm", "clear", package, timeout=60.0)
 
     def launch(self, package: str) -> None:
         self._adb("shell", "monkey", "-p", package, "-c",

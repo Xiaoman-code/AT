@@ -30,14 +30,30 @@ _LOCATOR_KEYS: dict[str, str] = {
 
 
 class AppSpec(BaseModel):
-    """被测应用信息。"""
+    """被测应用信息。
+
+    两种写法：
+    - ``app: {name: demo}``          引用 ``apps.yaml`` 注册表（推荐）
+    - ``app: {package: com.x.y}``    直接写包名（覆盖注册表）
+    """
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    name: str | None = None
+    package: str | None = None
+    install: bool = False
+    clear_data: bool = Field(default=False, validation_alias="clearData")
+    apk: str | None = None
+
+
+class AppEntry(BaseModel):
+    """``apps.yaml`` 里的一条应用定义。"""
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     package: str
-    install: bool = False
-    clear_data: bool = Field(default=False, validation_alias="clearData")
     apk: str | None = None
+    version: str | None = None
 
 
 class CaseSpec(BaseModel):
@@ -157,7 +173,54 @@ class Suite:
 # --------------------------------------------------------------------------
 # 加载
 # --------------------------------------------------------------------------
-def load_case(path: str | Path) -> LoadedCase:
+DEFAULT_APPS_FILE = "apps.yaml"
+
+
+def load_apps(path: str | Path | None = None) -> dict[str, AppEntry]:
+    """读取应用注册表。
+
+    路径优先级：显式参数 > ``AT_APPS_FILE`` 环境变量 > 当前目录 ``apps.yaml``。
+    文件不存在时返回空表，不影响只用 ``app.package`` 的用例。
+    """
+    p = Path(path or os.environ.get("AT_APPS_FILE", DEFAULT_APPS_FILE))
+    if not p.exists():
+        return {}
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    if not isinstance(raw, dict):
+        raise CaseError(f"apps 文件根节点必须是映射: {p}")
+    entries = raw.get("apps") or {}
+    if not isinstance(entries, dict):
+        raise CaseError(f"apps 字段必须是映射: {p}")
+
+    result: dict[str, AppEntry] = {}
+    for name, entry in entries.items():
+        if not isinstance(entry, dict):
+            raise CaseError(f"应用定义必须是映射: {name}")
+        try:
+            result[str(name)] = AppEntry.model_validate(entry)
+        except Exception as exc:
+            raise CaseError(f"应用定义非法 {name}: {exc}") from exc
+    return result
+
+
+def _resolve_app(
+    spec: CaseSpec, apps: dict[str, AppEntry] | None, path: Path
+) -> None:
+    """把 ``app.name`` 解析成 package / apk；显式字段优先。"""
+    app = spec.app
+    if app.name:
+        entry = (apps or {}).get(app.name)
+        if entry is None:
+            raise CaseError(f"未在 apps.yaml 注册的应用: {app.name}（用例 {path}）")
+        app.package = app.package or entry.package
+        app.apk = app.apk or entry.apk
+    if not app.package:
+        raise CaseError(f"用例未指定 app.package 或 app.name: {path}")
+
+
+def load_case(
+    path: str | Path, apps: dict[str, AppEntry] | None = None
+) -> LoadedCase:
     p = Path(path)
     if not p.exists():
         raise CaseError(f"用例不存在: {p}")
@@ -168,6 +231,7 @@ def load_case(path: str | Path) -> LoadedCase:
         spec = CaseSpec.model_validate(raw)
     except Exception as exc:  # pydantic.ValidationError 转成平台异常
         raise CaseError(f"用例结构非法 {p}: {exc}") from exc
+    _resolve_app(spec, load_apps() if apps is None else apps, p)
     steps = [Step.from_raw(s) for s in spec.steps]
     hooks = {name: [Step.from_raw(s) for s in items] for name, items in spec.hooks.items()}
     return LoadedCase(spec=spec, path=p, steps=steps, hooks=hooks)

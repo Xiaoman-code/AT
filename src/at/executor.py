@@ -131,8 +131,8 @@ class Executor:
         if not app.install:
             return
         if not app.apk:
-            raise EnvFail("用例声明 install: true 但未提供 apk 路径")
-        self.driver.install(app.apk, app.clear_data)
+            raise EnvFail("用例声明 install: true 但未提供 apk 路径（app.apk 或 apps.yaml）")
+        self.driver.install(app.apk, app.package or "", app.clear_data)
 
     # ------------------------------------------------------------------
     # 动作处理器：方法名 _do_<action>

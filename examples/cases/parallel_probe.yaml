@@ -1,7 +1,7 @@
 name: 并行探针
 description: 用于验证 Agent 多设备并行；单条耗时约 3 秒
 app:
-  package: com.demo.app
+  name: demo
   install: false
 tags: [diagnostic]
 steps:

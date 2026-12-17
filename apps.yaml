@@ -1,0 +1,19 @@
+# 被测应用注册表
+#
+# 用例里写 app: {name: demo} 即可引用，避免包名散落在每个 YAML。
+# 用例仍可直接写 app.package 覆盖这里的值。
+#
+# apk 是相对于【执行用例的机器】的路径，Agent 所在机器必须能访问到；
+# 只有用例声明 install: true 时才会用到。
+
+apps:
+  demo:
+    package: com.demo.app
+    # apk: build/demo.apk
+    version: "0.0.1"
+
+  # 换成你们真实的应用时，加一条即可：
+  # your_app:
+  #   package: com.yourcompany.yourapp
+  #   apk: build/yourapp-release.apk
+  #   version: "1.0.0"

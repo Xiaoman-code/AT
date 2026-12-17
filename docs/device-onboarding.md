@@ -34,7 +34,37 @@ adb kill-server              # 认不到设备时先执行这个
 
 **全部 `[OK]` 再往下走。** 有 `[FAIL]` 按提示处理，不要跳过。
 
-## 4. 接入 Agent
+## 4. 配置被测应用
+
+平台不内置任何应用，用例必须指向你的包名。**示例里的 `com.demo.app` 是假包名，不改一定跑不起来。**
+
+方式一（推荐）：编辑仓库根目录的 `apps.yaml`
+
+```yaml
+apps:
+  your_app:
+    package: com.yourcompany.yourapp
+    apk: build/yourapp-release.apk   # 只有需要平台装包时才填
+    version: "1.0.0"
+```
+
+用例里写 `app: {name: your_app}` 即可，包名只在一处维护。
+
+方式二：直接在用例里写 `app: {package: com.yourcompany.yourapp}`，优先级高于注册表。
+
+查包名：
+
+```powershell
+adb shell pm list packages | findstr yourcompany
+```
+
+预检时带上包名，可以确认设备上装了没有：
+
+```powershell
+.venv\Scripts\python scripts\device_check.py --package com.yourcompany.yourapp
+```
+
+## 5. 接入 Agent
 
 ```powershell
 # 起控制面
@@ -48,7 +78,7 @@ Agent 启动后会打印注册成功，设备出现在 `GET /api/devices` 里，
 
 多台设备可以重复传 `--serial`，每台设备一个独立 worker，并行执行。
 
-## 5. 跑第一条用例
+## 6. 跑第一条用例
 
 ```powershell
 # 用最简单的启动冒烟，先验证链路
@@ -65,7 +95,7 @@ curl.exe http://127.0.0.1:8000/api/tasks/<task_id>/results
 
 跑通后再换成业务用例 `examples/cases/login_smoke.yaml`（需要把 `app.package` 改成你们 App 的包名）。
 
-## 6. 常见问题
+## 7. 常见问题
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
@@ -77,10 +107,11 @@ curl.exe http://127.0.0.1:8000/api/tasks/<task_id>/results
 | 设备频繁掉线 | USB 供电不足 | 用带独立供电的 Hub，不要用无源分线器 |
 | Agent 报 502 | 服务未就绪 | Agent 已内置注册重试；仍失败则确认服务已启动 |
 
-## 7. 真机验证清单
+## 8. 真机验证清单
 
 接上第一台设备后，按顺序验证这几点，M0/M1 的验收才算真正完成：
 
+- [ ] 在 `apps.yaml` 里把包名换成真实应用，`device_check.py --package` 显示已安装
 - [ ] `scripts/device_check.py` 全绿
 - [ ] `app_launch.yaml` 跑通，结果里有非空的截图
 - [ ] `login_smoke.yaml` 改成真实包名后跑通

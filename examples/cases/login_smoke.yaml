@@ -1,7 +1,7 @@
 name: 登录主流程
 description: 手机号验证码登录冒烟
 app:
-  package: com.demo.app
+  name: demo
   install: false
   clearData: false
 vars:

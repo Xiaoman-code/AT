@@ -72,3 +72,41 @@ def test_retry_recovers_transient_failure() -> None:
     driver = FlakyDriver()
     result = Executor(driver, sleep=lambda _s: None).run(case)
     assert result.passed, result.error
+
+
+def _write_case(tmp_path, body: str):
+    path = tmp_path / "c.yaml"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def test_install_with_clear_data(tmp_path) -> None:
+    path = _write_case(
+        tmp_path,
+        "name: t\n"
+        "app:\n  package: com.demo.app\n  install: true\n  clearData: true\n  apk: demo.apk\n"
+        "steps:\n  - launch: true\n",
+    )
+    driver = FakeDriver(elements=set())
+
+    result = Executor(driver).run(load_case(path, apps={}))
+
+    assert result.passed, result.error
+    assert driver.installed == ["demo.apk"]
+    assert ("install", "demo.apk", "com.demo.app", "True") in driver.calls
+    assert ("clear_data", "com.demo.app") in driver.calls
+
+
+def test_install_without_apk_is_env_fail(tmp_path) -> None:
+    path = _write_case(
+        tmp_path,
+        "name: t\napp:\n  package: com.demo.app\n  install: true\n"
+        "steps:\n  - launch: true\n",
+    )
+    driver = FakeDriver(elements=set())
+
+    result = Executor(driver).run(load_case(path, apps={}))
+
+    assert result.status == "FAIL"
+    assert result.fail_type is FailType.ENV_FAIL
+    assert "apk" in result.error

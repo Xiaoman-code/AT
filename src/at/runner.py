@@ -13,7 +13,7 @@ import multiprocessing as mp
 import traceback
 from typing import Any, Protocol
 
-from .case import load_case
+from .case import load_apps, load_case
 from .executor import Executor
 from .interfaces import Driver
 
@@ -36,10 +36,11 @@ def build_driver(kind: str, options: dict[str, Any]) -> Driver:
 
 def execute_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """执行一个任务里的所有用例，返回结果字典列表。"""
+    apps = load_apps(payload.get("apps_file"))
     driver = build_driver(payload.get("driver", "fake"), payload.get("driver_options") or {})
     results: list[dict[str, Any]] = []
     for case_path in payload.get("case_paths", []):
-        case = load_case(case_path)
+        case = load_case(case_path, apps=apps)
         result = Executor(driver, variables=payload.get("vars") or {}).run(case)
         results.append(result.to_dict())
     return results
