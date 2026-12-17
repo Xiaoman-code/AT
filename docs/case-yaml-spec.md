@@ -92,10 +92,12 @@ device:
 | `launch` | 无（写 `true`） | 启动 `app.package` |
 | `stop` | 无（写 `true`） | 强制停止应用 |
 | `tap` | 定位符 | **先等元素出现**再点击 |
+| `tapIfExists` | 定位符 + `timeout` | 元素出现才点，没出现就跳过；用于权限弹窗、隐私协议这类不确定的浮层 |
 | `input` | 定位符 + `value` | 点击元素后输入文本 |
 | `wait` | 定位符 + `timeout` | 等待元素出现 |
 | `assert` | 定位符 + `timeout` | 语义为断言，行为同 `wait` |
 | `swipe` | `from: {x, y}` + `to: {x, y}` | 滑动 |
+| `back` | 无（写 `true`） | 返回键；软键盘打开时只收起键盘，不退出页面 |
 | `screenshot` | `value`（截图名） | 存进结果 `artifacts`，键为 `screenshot:<名字>` |
 | `logcat` | `value`（行数，默认 200） | 抓取日志 |
 | `recordVideo` | 无（写 `true`） | 录屏，跑完存 `artifacts.video` |
@@ -144,6 +146,10 @@ steps:
 | `image` | 图像识别 | **未实现**，写了会报错 |
 
 一个步骤里只写一个定位键。优先级（多个都写时）：`id` > `text` > `accessibilityId` > `xpath` > `image`。
+
+**关于 `id` 的写法**：只写控件名即可（`btn_login`），驱动会自动补成
+`.*:id/btn_login$` 的正则匹配；也可以写全 `com.xxx.yyy:id/btn_login`。
+（uiautomator2 的 `resourceId=` 本身要求全名，短名匹配不到，这一层由驱动处理。）
 
 ## 8. 失败与取证
 

@@ -110,3 +110,31 @@ def test_install_without_apk_is_env_fail(tmp_path) -> None:
     assert result.status == "FAIL"
     assert result.fail_type is FailType.ENV_FAIL
     assert "apk" in result.error
+
+
+def test_tap_if_exists_taps_when_present(tmp_path) -> None:
+    path = _write_case(
+        tmp_path,
+        "name: t\napp: {package: com.x}\n"
+        "steps:\n  - launch: true\n  - tapIfExists: {text: '同意'}\n",
+    )
+    driver = FakeDriver(elements={"同意"})
+
+    result = Executor(driver, sleep=lambda _s: None).run(load_case(path, apps={}))
+
+    assert result.passed, result.error
+    assert ("tap", "text", "同意") in driver.calls
+
+
+def test_tap_if_exists_skips_when_absent(tmp_path) -> None:
+    path = _write_case(
+        tmp_path,
+        "name: t\napp: {package: com.x}\n"
+        "steps:\n  - launch: true\n  - tapIfExists: {text: '同意', timeout: 100}\n",
+    )
+    driver = FakeDriver(elements=set())
+
+    result = Executor(driver, sleep=lambda _s: None).run(load_case(path, apps={}))
+
+    assert result.passed, result.error
+    assert not any(call[0] == "tap" for call in driver.calls)

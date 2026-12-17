@@ -1,0 +1,24 @@
+name: 邮箱登录
+description: 邮箱账号登录，验证能进入设备页；账号密码走环境变量，不入库
+app:
+  name: xingjuyun
+  install: false
+tags: [smoke, login]
+timeout: 120000
+steps:
+  - launch: true
+  - tapIfExists: {text: "同意", timeout: 5000}
+  - wait: {id: "btn_login", timeout: 20000}
+  - tap: {id: "tvEmailLogin"}
+  - wait: {id: "et_account", timeout: 5000}
+  - input: {id: "et_account", value: "${ENV.AT_LOGIN_ACCOUNT}"}
+  - input: {id: "et_password", value: "${ENV.AT_LOGIN_PASSWORD}"}
+  - back: true
+  - tap: {id: "btn_login"}
+  - tapIfExists: {text: "同意并继续", timeout: 8000}
+  - wait: {text: "设备", timeout: 40000}
+  - screenshot: 登录后
+hooks:
+  onFail:
+    - screenshot: fail
+    - logcat: 300

@@ -72,6 +72,9 @@ class FakeDriver:
     def swipe(self, start: Point, end: Point, duration: float = 0.3) -> None:
         self._log("swipe", f"{start.x},{start.y}", f"{end.x},{end.y}")
 
+    def back(self) -> None:
+        self._log("back")
+
     # -- 取证 -----------------------------------------------------------
     def screenshot(self) -> bytes:
         self._log("screenshot")

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import io
+import re
 import subprocess
 import time
 import uuid
@@ -18,6 +19,17 @@ from pathlib import Path
 from ..types import CaseFail, EnvFail, Locator, Point
 
 _INSTALL_HINT = "缺少真机依赖，请执行: pip install 'at-platform[device]'"
+
+
+def id_selector_args(value: str) -> dict[str, str]:
+    """把 YAML 里写的 id 转成 uiautomator2 的选择器参数。
+
+    uiautomator2 的 ``resourceId=`` 必须写全 ``包名:id/控件名``，
+    短名匹配不到。用例里只写 ``btn_login`` 更自然，这里补成正则匹配。
+    """
+    if ":" in value:
+        return {"resourceId": value}
+    return {"resourceIdMatches": rf".*:id/{re.escape(value)}$"}
 
 
 class U2Driver:
@@ -81,7 +93,7 @@ class U2Driver:
     # ------------------------------------------------------------------
     def _selector(self, loc: Locator):
         if loc.by == "id":
-            return self.device(resourceId=loc.value)
+            return self.device(**id_selector_args(loc.value))
         if loc.by == "text":
             return self.device(text=loc.value)
         if loc.by == "accessibility_id":
@@ -111,6 +123,10 @@ class U2Driver:
 
     def swipe(self, start: Point, end: Point, duration: float = 0.3) -> None:
         self.device.swipe(start.x, start.y, end.x, end.y, duration=duration)
+
+    def back(self) -> None:
+        """返回键。软键盘打开时按返回键只会收起键盘，不会退出页面。"""
+        self.device.press("back")
 
     # ------------------------------------------------------------------
     # 取证

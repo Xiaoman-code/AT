@@ -15,10 +15,12 @@ ACTIONS = frozenset(
         "launch",
         "stop",
         "tap",
+        "tapIfExists",
         "input",
         "wait",
         "assert",
         "swipe",
+        "back",
         "screenshot",
         "logcat",
         "recordVideo",
@@ -27,7 +29,7 @@ ACTIONS = frozenset(
 )
 
 # 需要定位符的动作
-LOCATOR_ACTIONS = frozenset({"tap", "input", "wait", "assert"})
+LOCATOR_ACTIONS = frozenset({"tap", "tapIfExists", "input", "wait", "assert"})
 
 KNOWN_HOOKS = frozenset({"onStart", "onFail", "onFinish"})
 SUPPORTED_HOOKS = frozenset({"onFail"})

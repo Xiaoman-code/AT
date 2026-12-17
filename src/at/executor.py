@@ -148,6 +148,17 @@ class Executor:
         self.driver.wait_element(loc, timeout)
         self.driver.tap(loc)
 
+    def _do_tapIfExists(
+        self, case: LoadedCase, params: dict, timeout: float, artifacts: dict
+    ) -> None:
+        """元素出现就点，没出现就跳过。用于权限弹窗、隐私协议这类不确定是否出现的浮层。"""
+        loc = locator_from(params)
+        try:
+            self.driver.wait_element(loc, timeout)
+        except CaseFail:
+            return
+        self.driver.tap(loc)
+
     def _do_input(self, case: LoadedCase, params: dict, timeout: float, artifacts: dict) -> None:
         loc = locator_from(params)
         self.driver.wait_element(loc, timeout)
@@ -168,6 +179,9 @@ class Executor:
         except (KeyError, TypeError, ValueError) as exc:
             raise CaseError(f"swipe 需要 from/to 坐标: {params!r}") from exc
         self.driver.swipe(from_pt, to_pt)
+
+    def _do_back(self, case: LoadedCase, params: dict, timeout: float, artifacts: dict) -> None:
+        self.driver.back()
 
     def _do_screenshot(self, case: LoadedCase, params: dict, timeout: float, artifacts: dict) -> None:
         name = str(params.get("value") or "screenshot")

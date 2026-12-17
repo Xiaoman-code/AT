@@ -118,6 +118,7 @@ curl.exe http://127.0.0.1:8000/api/tasks/<task_id>/results
 | `device_check.py` 全绿 | ✅（需先手动装 u2.apk） |
 | 启动应用 + 等待元素 + 截图 | ✅ `xingjuyun_launch.yaml` 4.2s，4 步全 PASS |
 | 失败取证 | ✅ `xingjuyun_fail.yaml` 8.7s，CASE_FAIL，截图/hierarchy/logcat 齐全 |
+| 邮箱登录 | ✅ `login_email.yaml` 12 步 10.3s 通过（含隐私协议弹窗、软键盘、二次协议） |
 | 任务结束归还设备 | ✅ 设备回到 IDLE |
 | 已知问题 | 首次 `uiautomator2` 自动安装 u2.apk 静默失败，需手动安装 |
 
