@@ -62,10 +62,21 @@ def test_claim_marks_device_busy_and_creates_lease() -> None:
 def test_renew_extends_lease() -> None:
     repo = _ready()
     task = repo.enqueue("t", ["a"], now=1.0)
-    repo.claim("h1", ttl=10, now=100.0)
+    claimed = repo.claim("h1", ttl=10, now=100.0)
+    assert claimed is not None
 
-    assert repo.renew(task["id"], ttl=100, now=105.0) is True
+    assert repo.renew(task["id"], ttl=100, fencing_token=claimed["fencing_token"], now=105.0) is True
     assert repo.reclaim_expired(now=150.0) == 0  # 已续约，未过期
+
+
+def test_renew_with_stale_token_is_rejected() -> None:
+    repo = _ready()
+    task = repo.enqueue("t", ["a"], now=1.0)
+    claimed = repo.claim("h1", ttl=10, now=100.0)
+    assert claimed is not None
+
+    assert repo.renew(task["id"], ttl=100, fencing_token=999, now=105.0) is False
+    assert repo.renew(task["id"], ttl=100, now=105.0) is False
 
 
 def test_expired_lease_returns_device_and_retries_task() -> None:
@@ -95,17 +106,25 @@ def test_failure_requeues_then_flaky_on_retry_pass() -> None:
     repo = _ready()
     task = repo.enqueue("t", ["a"], max_attempts=2, now=1.0)
 
-    repo.claim("h1", ttl=60, now=2.0)
+    first = repo.claim("h1", ttl=60, now=2.0)
+    assert first is not None
     after_fail = repo.complete(
-        task["id"], [{"case_name": "a", "status": "FAIL"}], now=3.0
+        task["id"],
+        [{"case_name": "a", "status": "FAIL"}],
+        first["fencing_token"],
+        now=3.0,
     )
     assert after_fail["status"] == "PENDING"
     assert after_fail["attempts"] == 1
     assert repo.list_devices()[0]["state"] == "IDLE"
 
-    repo.claim("h1", ttl=60, now=4.0)
+    second = repo.claim("h1", ttl=60, now=4.0)
+    assert second is not None
     after_pass = repo.complete(
-        task["id"], [{"case_name": "a", "status": "PASS"}], now=5.0
+        task["id"],
+        [{"case_name": "a", "status": "PASS"}],
+        second["fencing_token"],
+        now=5.0,
     )
     assert after_pass["status"] == "DONE"
 
@@ -113,6 +132,64 @@ def test_failure_requeues_then_flaky_on_retry_pass() -> None:
     assert len(results) == 2
     assert results[-1]["fail_type"] == "FLAKY_SUSPECT"
     assert results[-1]["flaky"] is True
+
+
+def test_complete_with_stale_token_is_rejected() -> None:
+    import pytest
+
+    from at.types import LeaseLost
+
+    repo = _ready()
+    task = repo.enqueue("t", ["a"], now=1.0)
+    claimed = repo.claim("h1", ttl=60, now=2.0)
+    assert claimed is not None
+
+    with pytest.raises(LeaseLost):
+        repo.complete(task["id"], [{"case_name": "a", "status": "PASS"}], 999, now=3.0)
+
+    # 正确 token 仍可提交
+    assert repo.complete(
+        task["id"], [{"case_name": "a", "status": "PASS"}], claimed["fencing_token"], now=4.0
+    )["status"] == "DONE"
+
+
+def test_consecutive_env_failures_quarantine_device() -> None:
+    repo = _ready()
+    for index in range(3):
+        task = repo.enqueue(f"t{index}", ["a"], now=float(index))
+        claimed = repo.claim("h1", ttl=60, now=100.0 + index)
+        assert claimed is not None
+        repo.complete(
+            task["id"],
+            [{"case_name": "a", "status": "FAIL", "fail_type": "ENV_FAIL"}],
+            claimed["fencing_token"],
+            now=101.0 + index,
+        )
+
+    assert repo.list_devices()[0]["state"] == "QUARANTINE"
+    assert repo.claim("h1", ttl=60, now=200.0) is None
+
+
+def test_success_resets_env_failure_counter() -> None:
+    repo = _ready()
+    first = repo.enqueue("t1", ["a"], now=1.0)
+    claimed = repo.claim("h1", ttl=60, now=2.0)
+    assert claimed is not None
+    repo.complete(
+        first["id"],
+        [{"case_name": "a", "status": "FAIL", "fail_type": "ENV_FAIL"}],
+        claimed["fencing_token"],
+        now=3.0,
+    )
+
+    second = repo.enqueue("t2", ["b"], now=4.0)
+    claimed = repo.claim("h1", ttl=60, now=5.0)
+    assert claimed is not None
+    repo.complete(
+        second["id"], [{"case_name": "b", "status": "PASS"}], claimed["fencing_token"], now=6.0
+    )
+
+    assert repo.list_devices()[0]["state"] == "IDLE"
 
 
 def test_stale_host_marks_devices_offline() -> None:
@@ -209,10 +286,12 @@ def test_duplicate_report_is_ignored() -> None:
     """同一任务重复上报（超时重发）不应写第二条结果。"""
     repo = _ready()
     task = repo.enqueue("t", ["a"], now=1.0)
-    repo.claim("h1", ttl=60, now=2.0)
+    claimed = repo.claim("h1", ttl=60, now=2.0)
+    assert claimed is not None
+    token = claimed["fencing_token"]
 
-    repo.complete(task["id"], [{"case_name": "a", "status": "PASS"}], now=3.0)
-    repo.complete(task["id"], [{"case_name": "a", "status": "PASS"}], now=4.0)
+    repo.complete(task["id"], [{"case_name": "a", "status": "PASS"}], token, now=3.0)
+    repo.complete(task["id"], [{"case_name": "a", "status": "PASS"}], token, now=4.0)
 
     assert len(repo.get_results(task["id"])) == 1
     assert repo.list_devices()[0]["state"] == "IDLE"

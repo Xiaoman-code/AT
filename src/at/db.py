@@ -32,8 +32,33 @@ def make_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, expire_on_commit=False, future=True)
 
 
+# 轻量迁移：create_all 不会给已存在的表补列，这里补上。
+# 正式迁移（Alembic）在 M2 引入，当前只覆盖增量加列这一类变更。
+_ADDED_COLUMNS: list[tuple[str, str, str]] = [
+    ("device", "fencing_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("device", "env_fail_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("lease", "fencing_token", "INTEGER NOT NULL DEFAULT 0"),
+    ("host", "version", "VARCHAR(32) NOT NULL DEFAULT ''"),
+    ("host", "capabilities", "JSON"),
+]
+
+
+def _ensure_columns(engine: Engine) -> None:
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.begin() as conn:
+        for table, column, ddl in _ADDED_COLUMNS:
+            existing = {
+                row[1]
+                for row in conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()
+            }
+            if column not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def init_db(engine: Engine) -> None:
-    """建表。M1 不引入 Alembic，表结构变更靠重建库。"""
+    """建表并补齐新增列。"""
     from . import models  # noqa: F401  确保模型已注册到 Base.metadata
 
     Base.metadata.create_all(engine)
+    _ensure_columns(engine)

@@ -144,3 +144,35 @@ def test_register_retries_transient_failure() -> None:
 
     assert agent.register(retries=3, delay=0) == {"ok": True}
     assert client.attempts == 3
+
+
+def test_renew_sends_fencing_token() -> None:
+    client = StubClient(None)
+    agent = _agent(client)
+
+    assert agent.renew("t1", 42) is True
+    url, payload = client.posts[-1]
+    assert url == "/agent/leases/renew"
+    assert payload == {"task_id": "t1", "fencing_token": 42}
+
+
+def test_run_once_skips_report_when_nothing_to_report() -> None:
+    """运行器被取消（租约丢失）时返回空结果，不应再上报。"""
+
+    class EmptyRunner:
+        def run(self, payload, timeout=None, cancel_event=None):
+            return []
+
+    task = {"id": "t9", "name": "smoke", "serial": "ABC123", "case_paths": [CASE],
+            "fencing_token": 3}
+    client = StubClient(task)
+    agent = Agent(
+        AgentConfig(server_url="http://test", host_id="h1", renew_interval=999),
+        devices=[],
+        runner=EmptyRunner(),  # type: ignore[arg-type]
+        driver_kind="fake",
+        client=client,  # type: ignore[arg-type]
+    )
+
+    assert agent.run_once() is True
+    assert all("/result" not in url for url, _ in client.posts)

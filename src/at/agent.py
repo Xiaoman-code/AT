@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 import httpx
 
+from . import __version__
 from .runner import InlineRunner, ProcessRunner, TaskRunner
 from .types import DeviceInfo, DeviceState
 
@@ -29,15 +30,23 @@ class AgentConfig:
     renew_interval: float = 20.0
     poll_interval: float = 2.0
     poll_timeout: float = 30.0
-    task_timeout: float = 1800.0
+    task_timeout: float = 600.0
     token: str | None = None
+    agent_version: str = __version__
+    capabilities: list[str] | None = None
 
 
 class _LeaseKeeper:
-    """执行期间按固定间隔续租。"""
+    """执行期间按固定间隔续租；续租失败说明租约已失效。"""
 
-    def __init__(self, renew: Callable[[], bool], interval: float) -> None:
+    def __init__(
+        self,
+        renew: Callable[[], bool],
+        interval: float,
+        on_lost: Callable[[], None] | None = None,
+    ) -> None:
         self._renew = renew
+        self._on_lost = on_lost
         self._interval = max(1.0, float(interval))
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -53,10 +62,13 @@ class _LeaseKeeper:
     def _loop(self) -> None:  # pragma: no cover - 时间相关
         while not self._stop.wait(self._interval):
             try:
-                if not self._renew():
-                    return
-            except Exception:  # noqa: BLE001 - 续租失败不应中断执行
+                renewed = self._renew()
+            except Exception:  # noqa: BLE001 - 续租异常当作暂时失败，下轮再试
                 continue
+            if not renewed:
+                if self._on_lost is not None:
+                    self._on_lost()
+                return
 
 
 def _env_failure(task: dict[str, Any], message: str) -> list[dict[str, Any]]:
@@ -104,6 +116,8 @@ class Agent:
             "host_id": self.config.host_id,
             "devices": [d.to_dict() for d in self.devices],
             "token": self.config.token,
+            "agent_version": self.config.agent_version,
+            "capabilities": list(self.config.capabilities or ["android", self.driver_kind]),
         }
         last_error: Exception | None = None
         for attempt in range(max(1, retries)):
@@ -141,16 +155,25 @@ class Agent:
         resp.raise_for_status()
         return resp.json()
 
-    def renew(self, task_id: str) -> bool:
-        resp = self.client.post("/agent/leases/renew", json={"task_id": task_id})
+    def renew(self, task_id: str, fencing_token: int | None = None) -> bool:
+        resp = self.client.post(
+            "/agent/leases/renew",
+            json={"task_id": task_id, "fencing_token": fencing_token},
+        )
         if resp.status_code != 200:
             return False
         return bool(resp.json().get("renewed"))
 
-    def report(self, task_id: str, results: list[dict[str, Any]]) -> dict[str, Any]:
+    def report(
+        self, task_id: str, results: list[dict[str, Any]], fencing_token: int | None = None
+    ) -> dict[str, Any]:
         resp = self.client.post(
-            f"/agent/tasks/{task_id}/result", json={"results": results}
+            f"/agent/tasks/{task_id}/result",
+            json={"results": results, "fencing_token": fencing_token},
         )
+        if resp.status_code == 409:
+            # 租约已转给别的任务，丢弃本次结果
+            return {"status": "LEASE_LOST"}
         resp.raise_for_status()
         return resp.json()
 
@@ -173,13 +196,21 @@ class Agent:
             return False
 
         task_id = str(task["id"])
+        token = task.get("fencing_token")
         busy_key = str(task.get("device_id") or (device.id if device else ""))
         self._busy[busy_key] = True
 
-        keeper = _LeaseKeeper(lambda: self.renew(task_id), self.config.renew_interval).start()
+        lease_lost = threading.Event()
+        keeper = _LeaseKeeper(
+            lambda: self.renew(task_id, token),
+            self.config.renew_interval,
+            on_lost=lease_lost.set,
+        ).start()
         try:
             results = self.runner.run(
-                self.build_payload(task), timeout=self.config.task_timeout
+                self.build_payload(task),
+                timeout=self.config.task_timeout,
+                cancel_event=lease_lost,
             )
         except Exception as exc:  # noqa: BLE001 - 任何异常都要落成结果而不是丢掉任务
             results = _env_failure(task, f"{type(exc).__name__}: {exc}")
@@ -187,7 +218,11 @@ class Agent:
             keeper.stop()
             self._busy[busy_key] = False
 
-        self.report(task_id, results)
+        if lease_lost.is_set() or not results:
+            # 设备已不属于本 Agent，结果不再有效，也不该写回
+            return True
+
+        self.report(task_id, results, token)
         return True
 
     def run_once_all(self) -> int:

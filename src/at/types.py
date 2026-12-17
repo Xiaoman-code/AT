@@ -51,6 +51,14 @@ class StepTimeout(ATError):
     """步骤超时。"""
 
 
+class LeaseLost(ATError):
+    """租约已失效：设备被回收或转给了别的任务。
+
+    通过 fencing_token 识别——旧 Agent 在租约过期后恢复连接时，
+    它的 token 已经落后，任何上报都必须被拒绝。
+    """
+
+
 class CaseError(ATError):
     """用例定义非法（YAML 结构错误）。"""
 

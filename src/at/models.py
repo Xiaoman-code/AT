@@ -18,6 +18,8 @@ class Host(Base):
 
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     last_heartbeat: Mapped[float] = mapped_column(Float, default=0.0)
+    version: Mapped[str] = mapped_column(String(32), default="")
+    capabilities: Mapped[list[str]] = mapped_column(JSON, default=list)
 
 
 class Device(Base):
@@ -31,10 +33,18 @@ class Device(Base):
     labels: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     state: Mapped[str] = mapped_column(String(16), default="OFFLINE", index=True)
     last_seen: Mapped[float] = mapped_column(Float, default=0.0)
+    # 每次分配设备时自增，用于生成租约的 fencing_token
+    fencing_seq: Mapped[int] = mapped_column(Integer, default=0)
+    # 连续环境失败次数，达到阈值后隔离设备
+    env_fail_count: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class Lease(Base):
-    """设备租约。带 TTL，靠心跳续约；过期由 Server 回收。"""
+    """设备租约。带 TTL，靠心跳续约；过期由 Server 回收。
+
+    ``fencing_token`` 在每次重新分配时递增：旧 Agent 恢复连接后带着过期
+    token 上报，Server 直接拒绝，避免两个任务同时操作一台设备。
+    """
 
     __tablename__ = "lease"
 
@@ -42,6 +52,7 @@ class Lease(Base):
     task_id: Mapped[str] = mapped_column(String(32), index=True)
     expire_at: Mapped[float] = mapped_column(Float)
     renewed_at: Mapped[float] = mapped_column(Float)
+    fencing_token: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class Task(Base):

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from .db import init_db, make_engine, make_session_factory
 from .repository import Repository
+from .types import LeaseLost
 
 DEFAULT_DB_URL = os.environ.get("AT_DB_URL", "sqlite:///at.db")
 DEFAULT_LEASE_TTL = float(os.environ.get("AT_LEASE_TTL", "90"))
@@ -27,6 +28,8 @@ class RegisterRequest(BaseModel):
     host_id: str
     devices: list[dict[str, Any]] = Field(default_factory=list)
     token: str | None = None
+    agent_version: str = ""
+    capabilities: list[str] = Field(default_factory=list)
 
 
 class HeartbeatRequest(BaseModel):
@@ -36,6 +39,7 @@ class HeartbeatRequest(BaseModel):
 
 class RenewRequest(BaseModel):
     task_id: str
+    fencing_token: int | None = None
 
 
 class CreateTaskRequest(BaseModel):
@@ -49,6 +53,7 @@ class CreateTaskRequest(BaseModel):
 
 class TaskResultRequest(BaseModel):
     results: list[dict[str, Any]] = Field(default_factory=list)
+    fencing_token: int | None = None
 
 
 # ----------------------------------------------------------------------
@@ -68,9 +73,15 @@ def create_app(
     # -- Agent 侧 ------------------------------------------------------
     @app.post("/agent/register")
     def register(req: RegisterRequest) -> dict[str, Any]:
-        repository.heartbeat_host(req.host_id)
+        repository.heartbeat_host(
+            req.host_id, version=req.agent_version, capabilities=req.capabilities
+        )
         repository.upsert_devices(req.host_id, req.devices)
-        return {"host_id": req.host_id, "devices": len(req.devices)}
+        return {
+            "host_id": req.host_id,
+            "devices": len(req.devices),
+            "protocol_version": 2,
+        }
 
     @app.post("/agent/heartbeat")
     def heartbeat(req: HeartbeatRequest) -> dict[str, bool]:
@@ -81,8 +92,10 @@ def create_app(
 
     @app.post("/agent/leases/renew")
     def renew(req: RenewRequest) -> dict[str, bool]:
-        # 续约失败说明租约已被回收，Agent 应终止当前任务
-        return {"renewed": repository.renew(req.task_id, lease_ttl)}
+        # 续约失败说明租约已被回收或转给他人，Agent 应终止当前任务
+        return {
+            "renewed": repository.renew(req.task_id, lease_ttl, req.fencing_token)
+        }
 
     @app.get("/agent/tasks/poll", response_model=None)
     def poll(host_id: str, device_id: str | None = None) -> Any:
@@ -96,9 +109,12 @@ def create_app(
     @app.post("/agent/tasks/{task_id}/result")
     def report(task_id: str, req: TaskResultRequest) -> dict[str, Any]:
         try:
-            task = repository.complete(task_id, req.results)
+            task = repository.complete(task_id, req.results, req.fencing_token)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="task not found") from exc
+        except LeaseLost as exc:
+            # 409：结果属于一个已经失效的租约，拒绝写入，避免污染当前执行
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"task_id": task_id, "status": task["status"], "attempts": task["attempts"]}
 
     # -- 平台侧 --------------------------------------------------------

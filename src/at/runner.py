@@ -13,6 +13,7 @@ import json
 import multiprocessing as mp
 import shutil
 import tempfile
+import time
 import traceback
 from pathlib import Path
 from typing import Any, Protocol
@@ -23,7 +24,12 @@ from .interfaces import Driver
 
 
 class TaskRunner(Protocol):
-    def run(self, payload: dict[str, Any], timeout: float | None = None) -> list[dict[str, Any]]: ...
+    def run(
+        self,
+        payload: dict[str, Any],
+        timeout: float | None = None,
+        cancel_event: Any | None = None,
+    ) -> list[dict[str, Any]]: ...
 
 
 def build_driver(kind: str, options: dict[str, Any]) -> Driver:
@@ -86,7 +92,12 @@ def _child_entry(payload: dict[str, Any], out_path: str) -> None:  # pragma: no 
 class InlineRunner:
     """同进程执行。"""
 
-    def run(self, payload: dict[str, Any], timeout: float | None = None) -> list[dict[str, Any]]:
+    def run(
+        self,
+        payload: dict[str, Any],
+        timeout: float | None = None,
+        cancel_event: Any | None = None,
+    ) -> list[dict[str, Any]]:
         return execute_payload(payload)
 
 
@@ -96,20 +107,31 @@ class ProcessRunner:
     def __init__(self, context: str = "spawn") -> None:
         self._ctx = mp.get_context(context)
 
-    def run(self, payload: dict[str, Any], timeout: float | None = None) -> list[dict[str, Any]]:
+    def run(
+        self,
+        payload: dict[str, Any],
+        timeout: float | None = None,
+        cancel_event: Any | None = None,
+    ) -> list[dict[str, Any]]:
         workdir = Path(tempfile.mkdtemp(prefix="at-run-"))
         out_path = workdir / "result.json"
         proc = self._ctx.Process(
             target=_child_entry, args=(payload, str(out_path)), daemon=True
         )
+        deadline = None if timeout is None else time.monotonic() + timeout
         try:
             proc.start()
-            proc.join(timeout)
-
-            if proc.is_alive():
-                proc.terminate()
-                proc.join(5)
-                return _fail(str(payload.get("name", "")), f"子进程超时（>{timeout}s）")
+            while proc.is_alive():
+                # 租约丢失：立即终止，结果已经不属于本 Agent
+                if cancel_event is not None and cancel_event.is_set():
+                    proc.terminate()
+                    proc.join(5)
+                    return []
+                if deadline is not None and time.monotonic() > deadline:
+                    proc.terminate()
+                    proc.join(5)
+                    return _fail(str(payload.get("name", "")), f"子进程超时（>{timeout}s）")
+                proc.join(0.2)
 
             if out_path.exists():
                 return json.loads(out_path.read_text(encoding="utf-8"))

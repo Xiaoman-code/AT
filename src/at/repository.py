@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from .models import Device, Host, Lease, Task, TaskResult
-from .types import DeviceState
+from .types import DeviceState, LeaseLost
 
 PENDING = "PENDING"
 RUNNING = "RUNNING"
@@ -81,9 +81,12 @@ def selector_matches(selector: dict[str, Any], device: Device) -> bool:
 
 
 class Repository:
-    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+    def __init__(
+        self, session_factory: sessionmaker[Session], max_env_fails: int = 3
+    ) -> None:
         self._sessions = session_factory
         self._lock = threading.RLock()
+        self.max_env_fails = max(1, int(max_env_fails))
 
     @contextmanager
     def _session(self) -> Iterator[Session]:
@@ -100,14 +103,24 @@ class Repository:
     # ------------------------------------------------------------------
     # 主机与设备
     # ------------------------------------------------------------------
-    def heartbeat_host(self, host_id: str, now: float | None = None) -> None:
+    def heartbeat_host(
+        self,
+        host_id: str,
+        version: str = "",
+        capabilities: list[str] | None = None,
+        now: float | None = None,
+    ) -> None:
         now = now or time.time()
         with self._lock, self._session() as session:
             host = session.get(Host, host_id)
             if host is None:
-                session.add(Host(id=host_id, last_heartbeat=now))
-            else:
-                host.last_heartbeat = now
+                host = Host(id=host_id, last_heartbeat=now)
+                session.add(host)
+            host.last_heartbeat = now
+            if version:
+                host.version = version
+            if capabilities is not None:
+                host.capabilities = list(capabilities)
 
     def upsert_devices(
         self, host_id: str, devices: list[dict[str, Any]], now: float | None = None
@@ -238,6 +251,9 @@ class Repository:
                     task.device_id = device.id
                     task.serial = device.serial
                     task.updated_at = now
+                    # 每次重新分配都递增，旧租约的 token 立即失效
+                    device.fencing_seq = int(device.fencing_seq or 0) + 1
+                    token = device.fencing_seq
                     lease = session.get(Lease, device.id)
                     if lease is None:
                         session.add(
@@ -246,27 +262,47 @@ class Repository:
                                 task_id=task.id,
                                 expire_at=now + ttl,
                                 renewed_at=now,
+                                fencing_token=token,
                             )
                         )
                     else:
                         lease.task_id = task.id
                         lease.expire_at = now + ttl
                         lease.renewed_at = now
-                    return {**task_dict(task), "device_id": device.id, "serial": device.serial}
+                        lease.fencing_token = token
+                    return {
+                        **task_dict(task),
+                        "device_id": device.id,
+                        "serial": device.serial,
+                        "fencing_token": token,
+                    }
             return None
 
-    def renew(self, task_id: str, ttl: float, now: float | None = None) -> bool:
+    def renew(
+        self,
+        task_id: str,
+        ttl: float,
+        fencing_token: int | None = None,
+        now: float | None = None,
+    ) -> bool:
+        """续租。token 不匹配说明租约已转给别的任务，必须拒绝。"""
         now = now or time.time()
         with self._lock, self._session() as session:
             lease = session.scalar(select(Lease).where(Lease.task_id == task_id))
             if lease is None:
+                return False
+            if fencing_token is None or lease.fencing_token != fencing_token:
                 return False
             lease.expire_at = now + ttl
             lease.renewed_at = now
             return True
 
     def complete(
-        self, task_id: str, results: list[dict[str, Any]], now: float | None = None
+        self,
+        task_id: str,
+        results: list[dict[str, Any]],
+        fencing_token: int | None = None,
+        now: float | None = None,
     ) -> dict[str, Any]:
         now = now or time.time()
         with self._lock, self._session() as session:
@@ -276,6 +312,13 @@ class Repository:
             if task.status != RUNNING:
                 # 幂等：重复上报（超时重发、网络重试）不再写第二条结果
                 return task_dict(task)
+
+            lease = session.scalar(select(Lease).where(Lease.task_id == task_id))
+            if lease is None or fencing_token is None or lease.fencing_token != fencing_token:
+                raise LeaseLost(
+                    f"任务 {task_id} 的租约已失效"
+                    f"（lease={getattr(lease, 'fencing_token', None)}, 上报={fencing_token}）"
+                )
 
             attempt = task.attempts
             for payload in results:
@@ -289,7 +332,20 @@ class Repository:
                 )
 
             failed = [r for r in results if r.get("status") != "PASS"]
+            env_failed = any(str(r.get("fail_type")) == "ENV_FAIL" for r in results)
+            device_id = task.device_id
             self._release_device(session, task)
+
+            if device_id:
+                device = session.get(Device, device_id)
+                if device is not None:
+                    if env_failed:
+                        device.env_fail_count = int(device.env_fail_count or 0) + 1
+                        if device.env_fail_count >= self.max_env_fails:
+                            # 连续环境失败：隔离，不再参与调度
+                            device.state = DeviceState.QUARANTINE.value
+                    else:
+                        device.env_fail_count = 0
 
             if failed and attempt + 1 < task.max_attempts:
                 task.attempts = attempt + 1

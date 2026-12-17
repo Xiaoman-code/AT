@@ -261,6 +261,9 @@ RUNNING ──无预算──▶ FAILED
 | Agent 断连 | 租约到期，Server 回收设备、任务退回队列或判失败 |
 | 主机整体失联 | 该主机下所有设备置 OFFLINE |
 | 重试后通过 | 结果标记 `FLAKY_SUSPECT`，用于统计不稳定用例 |
+| 租约被回收后旧 Agent 上报 | `fencing_token` 不匹配 → Server 返回 409，拒绝写入 |
+| 租约失效时正在执行 | Agent 立即终止 Runner 子进程，不再上报 |
+| 同一设备连续 3 次环境失败 | 置 `QUARANTINE`，不再参与调度 |
 
 ### 4.9 M0 → M1 差异对照
 
@@ -334,7 +337,8 @@ Agent 参数：`--dry-run`（FakeDriver）、`--inline`（同进程执行，调�
 4. **无附件存储**：截图/录屏以 base64 塞在结果 JSON 里，用例一多数据库会膨胀，M2 要落 MinIO。
 5. **单实例**：Server 单进程 + SQLite，不支持多副本；进程内锁在多实例下失效。
 6. **无报告聚合**：结果能查，但没有按 suite/版本的趋势与通过率。
-7. **`QUARANTINE` 未启用**：故障设备不会自动隔离，靠人工看设备列表。
+7. **`QUARANTINE` 已启用但需人工恢复**：连续 3 次环境失败自动隔离，但没有自动恢复流程。
+8. **`DeviceProvider` 未实现**：Agent 直接用 `--serial` 接收设备，没有设备发现层。
 
 ---
 

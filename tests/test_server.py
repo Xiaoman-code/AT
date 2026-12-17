@@ -53,11 +53,15 @@ def test_full_task_lifecycle(client: TestClient) -> None:
     assert polled["id"] == task["id"]
     assert polled["status"] == "RUNNING"
     assert polled["serial"] == "ABC123"
+    assert polled["fencing_token"] >= 1
     assert client.get("/api/devices").json()[0]["state"] == "BUSY"
 
     resp = client.post(
         f"/agent/tasks/{task['id']}/result",
-        json={"results": [{"case_name": "login", "status": "PASS"}]},
+        json={
+            "results": [{"case_name": "login", "status": "PASS"}],
+            "fencing_token": polled["fencing_token"],
+        },
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "DONE"
@@ -91,10 +95,18 @@ def test_priority_ordering(client: TestClient) -> None:
 def test_lease_renew_endpoint(client: TestClient) -> None:
     _register(client)
     task = client.post("/api/tasks", json={"name": "t", "case_paths": ["a"]}).json()
-    client.get("/agent/tasks/poll", params={"host_id": "h1"})
+    polled = client.get("/agent/tasks/poll", params={"host_id": "h1"}).json()
 
-    renewed = client.post("/agent/leases/renew", json={"task_id": task["id"]}).json()
+    renewed = client.post(
+        "/agent/leases/renew",
+        json={"task_id": task["id"], "fencing_token": polled["fencing_token"]},
+    ).json()
     assert renewed["renewed"] is True
+
+    stale = client.post(
+        "/agent/leases/renew", json={"task_id": task["id"], "fencing_token": 999}
+    ).json()
+    assert stale["renewed"] is False
 
     unknown = client.post("/agent/leases/renew", json={"task_id": "nope"}).json()
     assert unknown["renewed"] is False
@@ -111,7 +123,10 @@ def test_failed_task_retries_then_marked_flaky(client: TestClient) -> None:
     assert first["id"] == task["id"]
     resp = client.post(
         f"/agent/tasks/{task['id']}/result",
-        json={"results": [{"case_name": "a", "status": "FAIL", "fail_type": "CASE_FAIL"}]},
+        json={
+            "results": [{"case_name": "a", "status": "FAIL", "fail_type": "CASE_FAIL"}],
+            "fencing_token": first["fencing_token"],
+        },
     ).json()
     assert resp["status"] == "PENDING"
     assert resp["attempts"] == 1
@@ -119,9 +134,13 @@ def test_failed_task_retries_then_marked_flaky(client: TestClient) -> None:
 
     second = client.get("/agent/tasks/poll", params={"host_id": "h1"}).json()
     assert second["id"] == task["id"]
+    assert second["fencing_token"] > first["fencing_token"]
     resp = client.post(
         f"/agent/tasks/{task['id']}/result",
-        json={"results": [{"case_name": "a", "status": "PASS"}]},
+        json={
+            "results": [{"case_name": "a", "status": "PASS"}],
+            "fencing_token": second["fencing_token"],
+        },
     ).json()
     assert resp["status"] == "DONE"
 
@@ -156,10 +175,26 @@ def test_poll_with_device_id_only_assigns_that_device(client: TestClient) -> Non
 def test_duplicate_report_keeps_single_result(client: TestClient) -> None:
     _register(client)
     task = client.post("/api/tasks", json={"name": "t", "case_paths": ["a"]}).json()
-    client.get("/agent/tasks/poll", params={"host_id": "h1"})
+    polled = client.get("/agent/tasks/poll", params={"host_id": "h1"}).json()
 
-    payload = {"results": [{"case_name": "a", "status": "PASS"}]}
+    payload = {
+        "results": [{"case_name": "a", "status": "PASS"}],
+        "fencing_token": polled["fencing_token"],
+    }
     client.post(f"/agent/tasks/{task['id']}/result", json=payload)
     client.post(f"/agent/tasks/{task['id']}/result", json=payload)
 
     assert len(client.get(f"/api/tasks/{task['id']}/results").json()) == 1
+
+
+def test_stale_token_report_is_rejected(client: TestClient) -> None:
+    _register(client)
+    task = client.post("/api/tasks", json={"name": "t", "case_paths": ["a"]}).json()
+    client.get("/agent/tasks/poll", params={"host_id": "h1"})
+
+    resp = client.post(
+        f"/agent/tasks/{task['id']}/result",
+        json={"results": [{"case_name": "a", "status": "PASS"}], "fencing_token": 999},
+    )
+    assert resp.status_code == 409
+    assert client.get("/api/devices").json()[0]["state"] == "BUSY"
