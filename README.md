@@ -16,6 +16,7 @@
 
 | 文档 | 说明 |
 |---|---|
+| [架构说明书](docs/architecture.md) | M0 / M1 架构、时序、并发模型、数据模型、已知限制 |
 | [设计文档](docs/specs/2026-12-15-app-test-platform-design.md) | 架构、DeviceProvider/Driver 接口、YAML DSL、设备状态机、数据模型、里程碑 |
 | [M0 实现计划](docs/M0-plan.md) | 骨架、与设计的差异、验收命令 |
 | [M1 实现计划](docs/M1-plan.md) | 持久化、租约、并发调度、子进程、重试与 flaky |
