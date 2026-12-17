@@ -52,3 +52,5 @@ config.local.yaml
 .DS_Store
 Thumbs.db
 pytest-of-*/
+# pytest 临时目录（部分环境下会落到仓库里）
+pytest-cache-files-*/
