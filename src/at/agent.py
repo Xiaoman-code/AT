@@ -1,22 +1,25 @@
 """设备侧常驻进程 at-agent。
 
-职责：注册、心跳、领任务、执行、上报。采用 pull 模式，机房在 NAT 后也能部署。
+职责：注册、心跳、领任务、续租、执行、上报。采用 pull 模式，机房在 NAT 后也能部署。
+
+M1 变化：
+- 执行放在独立子进程（``ProcessRunner``），单设备卡死不会拖垮 Agent
+- 执行期间后台线程按 ``renew_interval`` 续租，长用例不会被误回收
 """
 
 from __future__ import annotations
 
 import argparse
 import socket
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
 import httpx
 
-from .case import load_case
-from .executor import Executor
-from .interfaces import Driver
-from .types import ATError, DeviceInfo, DeviceState
+from .runner import InlineRunner, ProcessRunner, TaskRunner
+from .types import DeviceInfo, DeviceState
 
 
 @dataclass
@@ -24,14 +27,47 @@ class AgentConfig:
     server_url: str
     host_id: str
     heartbeat_interval: float = 10.0
+    renew_interval: float = 20.0
     poll_timeout: float = 30.0
+    task_timeout: float = 1800.0
     token: str | None = None
 
 
-def _default_driver_factory(serial: str) -> Driver:
-    from .drivers.u2 import U2Driver  # 延迟导入，避免无真机环境被迫安装依赖
+class _LeaseKeeper:
+    """执行期间按固定间隔续租。"""
 
-    return U2Driver(serial)
+    def __init__(self, renew: Callable[[], bool], interval: float) -> None:
+        self._renew = renew
+        self._interval = max(1.0, float(interval))
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def start(self) -> "_LeaseKeeper":
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+
+    def _loop(self) -> None:  # pragma: no cover - 时间相关
+        while not self._stop.wait(self._interval):
+            try:
+                if not self._renew():
+                    return
+            except Exception:  # noqa: BLE001 - 续租失败不应中断执行
+                continue
+
+
+def _env_failure(task: dict[str, Any], message: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "case_name": str(task.get("name", "")),
+            "status": "FAIL",
+            "fail_type": "ENV_FAIL",
+            "error": message,
+        }
+    ]
 
 
 class Agent:
@@ -41,12 +77,16 @@ class Agent:
         self,
         config: AgentConfig,
         devices: list[DeviceInfo] | None = None,
-        driver_factory: Callable[[str], Driver] | None = None,
+        runner: TaskRunner | None = None,
+        driver_kind: str = "u2",
+        driver_options: dict[str, Any] | None = None,
         client: httpx.Client | None = None,
     ) -> None:
         self.config = config
         self.devices = devices or []
-        self.driver_factory = driver_factory or _default_driver_factory
+        self.runner = runner or ProcessRunner()
+        self.driver_kind = driver_kind
+        self.driver_options = dict(driver_options or {})
         self.client = client or httpx.Client(
             base_url=config.server_url,
             timeout=max(config.poll_timeout + 10.0, 30.0),
@@ -69,7 +109,10 @@ class Agent:
     def heartbeat(self) -> None:
         payload = {
             "host_id": self.config.host_id,
-            "devices": [{"id": d.id, "state": d.state.value} for d in self.devices],
+            "devices": [
+                {"id": d.id, "serial": d.serial, "state": d.state.value}
+                for d in self.devices
+            ],
         }
         self.client.post("/agent/heartbeat", json=payload).raise_for_status()
         self._last_heartbeat = time.monotonic()
@@ -83,40 +126,48 @@ class Agent:
         resp.raise_for_status()
         return resp.json()
 
-    def report(self, task_id: str, results: list[dict[str, Any]]) -> None:
-        payload = {"results": results}
-        self.client.post(f"/agent/tasks/{task_id}/result", json=payload).raise_for_status()
+    def renew(self, task_id: str) -> bool:
+        resp = self.client.post("/agent/leases/renew", json={"task_id": task_id})
+        if resp.status_code != 200:
+            return False
+        return bool(resp.json().get("renewed"))
+
+    def report(self, task_id: str, results: list[dict[str, Any]]) -> dict[str, Any]:
+        resp = self.client.post(
+            f"/agent/tasks/{task_id}/result", json={"results": results}
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     # ------------------------------------------------------------------
     # 执行
     # ------------------------------------------------------------------
-    def execute(self, task: dict[str, Any]) -> list[dict[str, Any]]:
-        serial = str(task.get("serial") or task.get("device_serial") or "")
-        driver = self.driver_factory(serial)
-        results: list[dict[str, Any]] = []
-        for case_path in task.get("case_paths", []):
-            case = load_case(case_path)
-            result = Executor(driver, variables=task.get("vars") or {}).run(case)
-            results.append(result.to_dict())
-        return results
+    def build_payload(self, task: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "name": task.get("name", ""),
+            "case_paths": list(task.get("case_paths") or []),
+            "vars": dict(task.get("vars") or {}),
+            "driver": self.driver_kind,
+            "driver_options": {**self.driver_options, "serial": task.get("serial") or ""},
+        }
 
     def run_once(self) -> bool:
         """领一次任务并执行，没有任务返回 False。"""
         task = self.poll()
         if task is None:
             return False
+
         task_id = str(task["id"])
+        keeper = _LeaseKeeper(lambda: self.renew(task_id), self.config.renew_interval).start()
         try:
-            results = self.execute(task)
-        except ATError as exc:
-            results = [
-                {
-                    "case_name": str(task.get("name", "")),
-                    "status": "FAIL",
-                    "fail_type": "ENV_FAIL",
-                    "error": str(exc),
-                }
-            ]
+            results = self.runner.run(
+                self.build_payload(task), timeout=self.config.task_timeout
+            )
+        except Exception as exc:  # noqa: BLE001 - 任何异常都要落成结果而不是丢掉任务
+            results = _env_failure(task, f"{type(exc).__name__}: {exc}")
+        finally:
+            keeper.stop()
+
         self.report(task_id, results)
         return True
 
@@ -138,8 +189,11 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI 入口
     parser.add_argument("--host-id", default=socket.gethostname())
     parser.add_argument("--serial", action="append", default=[], help="设备序列号，可重复")
     parser.add_argument("--dry-run", action="store_true", help="用 FakeDriver 执行，不连真机")
+    parser.add_argument("--fake-element", action="append", default=[], help="dry-run 时的已知元素")
+    parser.add_argument("--inline", action="store_true", help="同进程执行，便于调试")
     parser.add_argument("--once", action="store_true", help="只跑一轮，便于调试")
     parser.add_argument("--heartbeat", type=float, default=10.0)
+    parser.add_argument("--renew-interval", type=float, default=20.0)
     args = parser.parse_args(argv)
 
     devices = [
@@ -152,23 +206,19 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI 入口
         for serial in args.serial
     ]
 
-    factory: Callable[[str], Driver]
-    if args.dry_run:
-        from .drivers.fake import FakeDriver
-
-        def factory(_serial: str) -> Driver:  # noqa: F811
-            return FakeDriver(elements=set())
-    else:
-        factory = _default_driver_factory
+    runner: TaskRunner = InlineRunner() if args.inline else ProcessRunner()
 
     agent = Agent(
         AgentConfig(
             server_url=args.server,
             host_id=args.host_id,
             heartbeat_interval=args.heartbeat,
+            renew_interval=args.renew_interval,
         ),
         devices=devices,
-        driver_factory=factory,
+        runner=runner,
+        driver_kind="fake" if args.dry_run else "u2",
+        driver_options={"elements": list(args.fake_element)},
     )
     agent.register()
     if args.once:

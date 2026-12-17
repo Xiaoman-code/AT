@@ -1,21 +1,23 @@
-"""控制面服务：FastAPI 应用 + 内存实现。
+"""控制面服务：FastAPI 应用 + 仓储层。
 
-M0 阶段用内存存储（进程重启即丢），M1 换成 PostgreSQL + Redis。
-接口形状已按设计文档固定，替换实现不影响 Agent。
+M1 起改用 SQLite + SQLAlchemy 持久化；接口形状与 M0 保持一致，Agent 无需感知。
+换 PostgreSQL 只需设置 ``AT_DB_URL=postgresql+psycopg://...``。
 """
 
 from __future__ import annotations
 
-import time
-import uuid
+import os
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from .types import DeviceInfo, DeviceState
+from .db import init_db, make_engine, make_session_factory
+from .repository import Repository
 
-app = FastAPI(title="AT Platform", version="0.1.0")
+DEFAULT_DB_URL = os.environ.get("AT_DB_URL", "sqlite:///at.db")
+DEFAULT_LEASE_TTL = float(os.environ.get("AT_LEASE_TTL", "90"))
+DEFAULT_HOST_TIMEOUT = float(os.environ.get("AT_HOST_TIMEOUT", "120"))
 
 
 # ----------------------------------------------------------------------
@@ -32,12 +34,17 @@ class HeartbeatRequest(BaseModel):
     devices: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class RenewRequest(BaseModel):
+    task_id: str
+
+
 class CreateTaskRequest(BaseModel):
     name: str
     case_paths: list[str]
     priority: int = 1
     device: dict[str, Any] = Field(default_factory=dict)
     vars: dict[str, Any] = Field(default_factory=dict)
+    max_attempts: int = 1
 
 
 class TaskResultRequest(BaseModel):
@@ -45,179 +52,100 @@ class TaskResultRequest(BaseModel):
 
 
 # ----------------------------------------------------------------------
-# 内存存储
+# 应用工厂
 # ----------------------------------------------------------------------
-class InMemoryStore:
-    def __init__(self) -> None:
-        self.reset()
+def create_app(
+    repository: Repository,
+    lease_ttl: float = DEFAULT_LEASE_TTL,
+    host_timeout: float = DEFAULT_HOST_TIMEOUT,
+) -> FastAPI:
+    app = FastAPI(title="AT Platform", version="0.2.0")
 
-    def reset(self) -> None:
-        self.devices: dict[str, DeviceInfo] = {}
-        self.hosts: dict[str, float] = {}
-        self.tasks: dict[str, dict[str, Any]] = {}
-        self.results: dict[str, list[dict[str, Any]]] = {}
-        self._queue: list[tuple[float, str]] = []
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
 
-    # -- 设备 ---------------------------------------------------------
-    def upsert_devices(self, host_id: str, devices: list[dict[str, Any]]) -> None:
-        for raw in devices:
-            serial = str(raw["serial"])
-            device_id = str(raw.get("id") or f"{host_id}:{serial}")
-            existing = self.devices.get(device_id)
-            state = DeviceState.IDLE
-            if existing is not None and existing.state in (
-                DeviceState.BUSY,
-                DeviceState.QUARANTINE,
-            ):
-                state = existing.state
-            self.devices[device_id] = DeviceInfo(
-                id=device_id,
-                host_id=host_id,
-                serial=serial,
-                model=str(raw.get("model", "")),
-                os_ver=str(raw.get("os_ver", "")),
-                labels={str(k): str(v) for k, v in (raw.get("labels") or {}).items()},
-                state=state,
-            )
+    # -- Agent 侧 ------------------------------------------------------
+    @app.post("/agent/register")
+    def register(req: RegisterRequest) -> dict[str, Any]:
+        repository.heartbeat_host(req.host_id)
+        repository.upsert_devices(req.host_id, req.devices)
+        return {"host_id": req.host_id, "devices": len(req.devices)}
 
-    def mark_host(self, host_id: str) -> None:
-        self.hosts[host_id] = time.time()
+    @app.post("/agent/heartbeat")
+    def heartbeat(req: HeartbeatRequest) -> dict[str, bool]:
+        repository.heartbeat_host(req.host_id)
+        if req.devices:
+            repository.upsert_devices(req.host_id, req.devices)
+        return {"ok": True}
 
-    def _idle_device(self, host_id: str) -> DeviceInfo | None:
-        for device in self.devices.values():
-            if device.host_id == host_id and device.state == DeviceState.IDLE:
-                return device
-        return None
+    @app.post("/agent/leases/renew")
+    def renew(req: RenewRequest) -> dict[str, bool]:
+        # 续约失败说明租约已被回收，Agent 应终止当前任务
+        return {"renewed": repository.renew(req.task_id, lease_ttl)}
 
-    # -- 任务 ---------------------------------------------------------
-    def enqueue(
-        self,
-        name: str,
-        case_paths: list[str],
-        priority: int = 1,
-        device: dict[str, Any] | None = None,
-        variables: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        task_id = uuid.uuid4().hex[:12]
-        task: dict[str, Any] = {
-            "id": task_id,
-            "name": name,
-            "case_paths": list(case_paths),
-            "priority": priority,
-            "device": dict(device or {}),
-            "vars": dict(variables or {}),
-            "status": "PENDING",
-            "device_id": None,
-            "serial": None,
-            "created_at": time.time(),
-        }
-        self.tasks[task_id] = task
-        # score = priority * 10^12 + 入队毫秒时间戳，保证优先级优先、同级 FIFO
-        self._queue.append((priority * 1e12 + time.time() * 1000, task_id))
-        self._queue.sort()
-        return task
-
-    def poll(self, host_id: str) -> dict[str, Any] | None:
-        for _, task_id in list(self._queue):
-            task = self.tasks[task_id]
-            if task["status"] != "PENDING":
-                self._queue = [(s, t) for s, t in self._queue if t != task_id]
-                continue
-            device = self._idle_device(host_id)
-            if device is None:
-                return None
-            device.state = DeviceState.BUSY
-            task["status"] = "RUNNING"
-            task["device_id"] = device.id
-            task["serial"] = device.serial
-            self._queue = [(s, t) for s, t in self._queue if t != task_id]
-            return dict(task)
-        return None
-
-    def complete(self, task_id: str) -> dict[str, Any]:
-        task = self.tasks.get(task_id)
+    @app.get("/agent/tasks/poll", response_model=None)
+    def poll(host_id: str) -> Any:
+        repository.reclaim_expired()
+        repository.mark_stale_hosts(host_timeout)
+        task = repository.claim(host_id, lease_ttl)
         if task is None:
-            raise KeyError(task_id)
-        task["status"] = "DONE"
-        device_id = task.get("device_id")
-        if device_id and device_id in self.devices:
-            self.devices[device_id].state = DeviceState.IDLE
+            return Response(status_code=204)
         return task
 
-    def list_devices(self) -> list[dict[str, Any]]:
-        return [d.to_dict() for d in self.devices.values()]
+    @app.post("/agent/tasks/{task_id}/result")
+    def report(task_id: str, req: TaskResultRequest) -> dict[str, Any]:
+        try:
+            task = repository.complete(task_id, req.results)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="task not found") from exc
+        return {"task_id": task_id, "status": task["status"], "attempts": task["attempts"]}
 
-    def list_tasks(self) -> list[dict[str, Any]]:
-        return list(self.tasks.values())
+    # -- 平台侧 --------------------------------------------------------
+    @app.get("/api/devices")
+    def api_devices() -> list[dict[str, Any]]:
+        return repository.list_devices()
 
+    @app.get("/api/tasks")
+    def api_tasks() -> list[dict[str, Any]]:
+        return repository.list_tasks()
 
-store = InMemoryStore()
+    @app.get("/api/tasks/{task_id}")
+    def api_task(task_id: str) -> dict[str, Any]:
+        task = repository.get_task(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="task not found")
+        return task
 
+    @app.get("/api/tasks/{task_id}/results")
+    def api_task_results(task_id: str) -> list[dict[str, Any]]:
+        if repository.get_task(task_id) is None:
+            raise HTTPException(status_code=404, detail="task not found")
+        return repository.get_results(task_id)
 
-# ----------------------------------------------------------------------
-# Agent 侧接口
-# ----------------------------------------------------------------------
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+    @app.post("/api/tasks")
+    def api_create_task(req: CreateTaskRequest) -> dict[str, Any]:
+        if not req.case_paths:
+            raise HTTPException(status_code=400, detail="case_paths 不能为空")
+        return repository.enqueue(
+            name=req.name,
+            case_paths=req.case_paths,
+            priority=req.priority,
+            selector=req.device,
+            variables=req.vars,
+            max_attempts=req.max_attempts,
+        )
 
-
-@app.post("/agent/register")
-def register(req: RegisterRequest) -> dict[str, Any]:
-    store.mark_host(req.host_id)
-    store.upsert_devices(req.host_id, req.devices)
-    return {"host_id": req.host_id, "devices": len(req.devices)}
-
-
-@app.post("/agent/heartbeat")
-def heartbeat(req: HeartbeatRequest) -> dict[str, bool]:
-    store.mark_host(req.host_id)
-    return {"ok": True}
-
-
-@app.get("/agent/tasks/poll", response_model=None)
-def poll(host_id: str) -> Any:
-    task = store.poll(host_id)
-    if task is None:
-        return Response(status_code=204)
-    return task
-
-
-@app.post("/agent/tasks/{task_id}/result")
-def report(task_id: str, req: TaskResultRequest) -> dict[str, Any]:
-    try:
-        task = store.complete(task_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="task not found") from exc
-    store.results[task_id] = req.results
-    return {"task_id": task_id, "status": task["status"]}
+    return app
 
 
 # ----------------------------------------------------------------------
-# 平台侧接口
+# 默认实例（uvicorn / CLI 使用）
 # ----------------------------------------------------------------------
-@app.get("/api/devices")
-def api_devices() -> list[dict[str, Any]]:
-    return store.list_devices()
-
-
-@app.get("/api/tasks")
-def api_tasks() -> list[dict[str, Any]]:
-    return store.list_tasks()
-
-
-@app.get("/api/tasks/{task_id}/results")
-def api_task_results(task_id: str) -> list[dict[str, Any]]:
-    if task_id not in store.tasks:
-        raise HTTPException(status_code=404, detail="task not found")
-    return store.results.get(task_id, [])
-
-
-@app.post("/api/tasks")
-def api_create_task(req: CreateTaskRequest) -> dict[str, Any]:
-    if not req.case_paths:
-        raise HTTPException(status_code=400, detail="case_paths 不能为空")
-    return store.enqueue(req.name, req.case_paths, req.priority, req.device, req.vars)
+engine = make_engine(DEFAULT_DB_URL)
+init_db(engine)
+store = Repository(make_session_factory(engine))
+app = create_app(store)
 
 
 def main() -> None:  # pragma: no cover - CLI 入口

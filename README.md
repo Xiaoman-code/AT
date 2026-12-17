@@ -17,7 +17,8 @@
 | 文档 | 说明 |
 |---|---|
 | [设计文档](docs/specs/2026-12-15-app-test-platform-design.md) | 架构、DeviceProvider/Driver 接口、YAML DSL、设备状态机、数据模型、里程碑 |
-| [M0 实现计划](docs/M0-plan.md) | 已完成项、与设计的差异、验收命令、M1 待办 |
+| [M0 实现计划](docs/M0-plan.md) | 骨架、与设计的差异、验收命令 |
+| [M1 实现计划](docs/M1-plan.md) | 持久化、租约、并发调度、子进程、重试与 flaky |
 
 ## 快速开始
 
@@ -40,17 +41,17 @@ python -m venv .venv
 
 ## 里程碑
 
-| 阶段 | 周期 | 交付 |
-|---|---|---|
-| M0 骨架 | 2 周 | Host Agent、设备注册心跳、APK 安装启动、单 YAML 执行、截图报告 |
-| M1 调度 | 2 周 | 任务队列、设备锁 TTL、多机并发、失败重试、录屏与 logcat 取证 |
-| M2 平台化 | 3 周 | 项目空间、包管理、Git 同步、定时任务、CI Webhook、趋势报告 |
-| M3 增强 | 3 周 | 控件树可视化、多机型矩阵、失败归因、flaky 识别 |
+| 阶段 | 周期 | 交付 | 状态 |
+|---|---|---|---|
+| M0 骨架 | 2 周 | Host Agent、设备注册心跳、APK 安装启动、单 YAML 执行、截图报告 | ✅ |
+| M1 调度 | 2 周 | 持久化、设备租约 TTL、并发调度、子进程执行、失败重试与 flaky | ✅ |
+| M2 平台化 | 3 周 | 项目空间、包管理、Git 同步、定时任务、CI Webhook、趋势报告 | 待开始 |
+| M3 增强 | 3 周 | 控件树可视化、多机型矩阵、失败归因、flaky 识别 | 待开始 |
 
 ## 技术栈
 
-Python（FastAPI + SQLAlchemy）· PostgreSQL · Redis · MinIO · Vue3 · uiautomator2 + adb
+Python（FastAPI + SQLAlchemy）· SQLite（可切 PostgreSQL）· MinIO · Vue3 · uiautomator2 + adb
 
 ## 状态
 
-M0 骨架已完成，20 条单测全绿；真机驱动 `U2Driver` 待设备接入验证。下一步：M1 调度与持久化。
+M0 / M1 已完成，37 条单测全绿（含子进程用例）。真机驱动 `U2Driver` 仍待设备接入验证。下一步：M2 报告服务与前端。

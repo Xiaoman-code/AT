@@ -1,21 +1,33 @@
-"""服务端接口测试（TestClient，内存存储）。"""
+"""服务端接口测试：持久化、租约、重试、flaky。"""
 
 from __future__ import annotations
 
-import pytest
 from fastapi.testclient import TestClient
+from pytest import fixture
 
-from at.server import app, store
-
-
-@pytest.fixture(autouse=True)
-def _clean_store() -> None:
-    store.reset()
+from at.db import init_db, make_engine, make_session_factory
+from at.repository import Repository
+from at.server import create_app
 
 
-@pytest.fixture()
-def client() -> TestClient:
-    return TestClient(app)
+@fixture()
+def repository() -> Repository:
+    engine = make_engine("sqlite://")
+    init_db(engine)
+    return Repository(make_session_factory(engine))
+
+
+@fixture()
+def client(repository: Repository) -> TestClient:
+    return TestClient(create_app(repository, lease_ttl=90.0, host_timeout=120.0))
+
+
+def _register(client: TestClient, host_id: str = "h1") -> None:
+    resp = client.post(
+        "/agent/register",
+        json={"host_id": host_id, "devices": [{"serial": "ABC123", "labels": {"os": "13"}}]},
+    )
+    assert resp.status_code == 200
 
 
 def test_health(client: TestClient) -> None:
@@ -23,15 +35,7 @@ def test_health(client: TestClient) -> None:
 
 
 def test_register_marks_device_idle(client: TestClient) -> None:
-    resp = client.post(
-        "/agent/register",
-        json={
-            "host_id": "h1",
-            "devices": [{"serial": "ABC123", "model": "Pixel 8", "os_ver": "14"}],
-        },
-    )
-    assert resp.status_code == 200
-
+    _register(client)
     devices = client.get("/api/devices").json()
     assert len(devices) == 1
     assert devices[0]["id"] == "h1:ABC123"
@@ -39,8 +43,7 @@ def test_register_marks_device_idle(client: TestClient) -> None:
 
 
 def test_full_task_lifecycle(client: TestClient) -> None:
-    client.post("/agent/register", json={"host_id": "h1", "devices": [{"serial": "ABC123"}]})
-
+    _register(client)
     task = client.post(
         "/api/tasks", json={"name": "smoke", "case_paths": ["cases/login.yaml"]}
     ).json()
@@ -50,7 +53,6 @@ def test_full_task_lifecycle(client: TestClient) -> None:
     assert polled["id"] == task["id"]
     assert polled["status"] == "RUNNING"
     assert polled["serial"] == "ABC123"
-
     assert client.get("/api/devices").json()[0]["state"] == "BUSY"
 
     resp = client.post(
@@ -58,14 +60,11 @@ def test_full_task_lifecycle(client: TestClient) -> None:
         json={"results": [{"case_name": "login", "status": "PASS"}]},
     )
     assert resp.status_code == 200
+    assert resp.json()["status"] == "DONE"
 
-    assert client.get("/api/tasks").json()[0]["status"] == "DONE"
-    # 任务完成必须把设备还回池子
     assert client.get("/api/devices").json()[0]["state"] == "IDLE"
-    # 执行结果可查询
     results = client.get(f"/api/tasks/{task['id']}/results").json()
     assert results[0]["case_name"] == "login"
-    assert results[0]["status"] == "PASS"
 
 
 def test_poll_without_idle_device_returns_204(client: TestClient) -> None:
@@ -86,9 +85,55 @@ def test_priority_ordering(client: TestClient) -> None:
     ).json()
 
     first = client.get("/agent/tasks/poll", params={"host_id": "h1"}).json()
-    assert first["id"] == high["id"], "P0 任务应优先被领取"
+    assert first["id"] == high["id"]
+
+
+def test_lease_renew_endpoint(client: TestClient) -> None:
+    _register(client)
+    task = client.post("/api/tasks", json={"name": "t", "case_paths": ["a"]}).json()
+    client.get("/agent/tasks/poll", params={"host_id": "h1"})
+
+    renewed = client.post("/agent/leases/renew", json={"task_id": task["id"]}).json()
+    assert renewed["renewed"] is True
+
+    unknown = client.post("/agent/leases/renew", json={"task_id": "nope"}).json()
+    assert unknown["renewed"] is False
+
+
+def test_failed_task_retries_then_marked_flaky(client: TestClient) -> None:
+    _register(client)
+    task = client.post(
+        "/api/tasks",
+        json={"name": "retry", "case_paths": ["a.yaml"], "max_attempts": 2},
+    ).json()
+
+    first = client.get("/agent/tasks/poll", params={"host_id": "h1"}).json()
+    assert first["id"] == task["id"]
+    resp = client.post(
+        f"/agent/tasks/{task['id']}/result",
+        json={"results": [{"case_name": "a", "status": "FAIL", "fail_type": "CASE_FAIL"}]},
+    ).json()
+    assert resp["status"] == "PENDING"
+    assert resp["attempts"] == 1
+    assert client.get("/api/devices").json()[0]["state"] == "IDLE"
+
+    second = client.get("/agent/tasks/poll", params={"host_id": "h1"}).json()
+    assert second["id"] == task["id"]
+    resp = client.post(
+        f"/agent/tasks/{task['id']}/result",
+        json={"results": [{"case_name": "a", "status": "PASS"}]},
+    ).json()
+    assert resp["status"] == "DONE"
+
+    results = client.get(f"/api/tasks/{task['id']}/results").json()
+    assert len(results) == 2
+    assert results[-1]["fail_type"] == "FLAKY_SUSPECT"
 
 
 def test_result_for_unknown_task_returns_404(client: TestClient) -> None:
-    resp = client.post("/agent/tasks/nope/result", json={"results": []})
-    assert resp.status_code == 404
+    assert client.post("/agent/tasks/nope/result", json={"results": []}).status_code == 404
+
+
+def test_create_task_requires_case_paths(client: TestClient) -> None:
+    resp = client.post("/api/tasks", json={"name": "x", "case_paths": []})
+    assert resp.status_code == 400

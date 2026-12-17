@@ -40,6 +40,10 @@ config.local.yaml
 /tmp/
 *.apk
 *.ipa
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
 
 # IDE / OS
 .idea/

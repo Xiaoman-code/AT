@@ -13,6 +13,7 @@
 |---|---|
 | v0.1 | 初版，技术栈为 Go |
 | v0.2 | 技术栈改为 Python（FastAPI + uiautomator2）；执行器改为每设备独立进程；Agent 更名为 `at-agent` |
+| v0.3 | 实现阶段首期用 SQLite 替代 PostgreSQL、用租约表替代 Redis 锁；升级路径见 `docs/M1-plan.md` |
 
 ---
 
@@ -456,6 +457,8 @@ class Task:
 | 指标 | prometheus_client | 直方图与计数器 |
 | 前端 | Vue3 + Vite + Element Plus + ECharts | 后台管理成熟方案 |
 | 部署 | docker-compose 单机 | 10~30 台规模无需 K8s |
+
+> **实现说明（v0.3）**：首期实现用 SQLite + SQLAlchemy 替代 PostgreSQL，用 `lease` 表 + 进程内锁替代 Redis 锁，原因是单机部署下运维成本更低且 30 台规模足够。切换 PostgreSQL 只需设置 `AT_DB_URL`；多实例部署时把 `Repository.claim` 的进程内锁换成行锁。详见 `docs/M1-plan.md`。
 
 ### 14.1 为什么是 Python
 
